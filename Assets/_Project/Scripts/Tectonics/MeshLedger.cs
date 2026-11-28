@@ -64,6 +64,7 @@ namespace PlanetGen.Tectonics.MeshSim
         public float meanStress, continentalStress, continentalAchieved; // velRef / rad
         public float meanSpeed, continentalSpeed;            // rad / Myr
         public float minConvTemp, maxConvTemp, meanAbsConvTemp;
+        public int liveConvCells, convBirths;      // cells with amplitude > 0; cumulative respawns
         // differentiated (felsic) material
         public float felsicVolume, felsicResidual, felsicMagmatic, felsicSubducted; // km^3
         public float felsicAreaFrac;          // surface fraction whose crust is mostly felsic (fraction >= 0.5)
@@ -134,6 +135,8 @@ namespace PlanetGen.Tectonics.MeshSim
             d.felsicMeanThickness = felA > 0 ? (float)(felAV / felA) : 0f;
             d.felsicInThin = (float)(felThin * r2);
             d.minConvTemp = mn; d.maxConvTemp = mx; d.meanAbsConvTemp = s.ConvCount > 0 ? ma / s.ConvCount : 0f;
+            for (int k = 0; k < s.ConvCount; k++) if (s.conv[k].amplitude > 0f) d.liveConvCells++;
+            d.convBirths = (int)s.convDiag[ConvDiag.Births];
             return d;
         }
     }

@@ -13,14 +13,32 @@ namespace PlanetGen.Tectonics
         Transform = 4    // strike-slip
     }
 
+    /// <summary>Lifecycle phase of a convection cell slot (Experimental, Phase 1 step 1).</summary>
+    public enum ConvPhase : byte
+    {
+        Dormant = 0,    // amplitude 0; waits, then respawns elsewhere
+        Forming = 1,    // amplitude ramps 0 -> 1
+        Active = 2,     // amplitude 1
+        Declining = 3   // amplitude ramps 1 -> 0
+    }
+
     /// <summary>A sparse convection point on the unit sphere. temp > 0 = upwelling (surface flow away),
-    /// temp &lt; 0 = downwelling (surface flow toward).</summary>
+    /// temp &lt; 0 = downwelling (surface flow toward). With the lifecycle off, every cell stays Active with
+    /// amplitude 1, strength 0 and generation 0 (the immortal cells of the original model).</summary>
     public struct Convection
     {
         public float3 pos;
-        public float temp;      // effective temperature used by the drive job
-        public float baseTemp;  // slow random walk
+        public float temp;      // effective temperature used by the drive job (already scaled by amplitude)
+        public float baseTemp;  // slow random walk, mean-reverting toward strength
         public float feedback;  // contribution from continental insulation / subduction cooling
+
+        // ---- lifecycle ----
+        public float amplitude;   // 0..1 envelope of this lifetime
+        public float strength;    // intrinsic temperature of this lifetime (signed); baseTemp relaxes toward it
+        public float phaseStart;  // Myr, absolute time the current phase began
+        public float phaseEnd;    // Myr, absolute time the current phase ends
+        public ConvPhase phase;
+        public uint generation;   // lifetimes this slot has had; seeds the slot's RNG
     }
 
     /// <summary>Blittable bag of every tunable the jobs need. Built by PlanetTectonics.</summary>

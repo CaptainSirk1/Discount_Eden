@@ -32,7 +32,8 @@ namespace PlanetGen.Tectonics.MeshSim
         [Range(0f, 0.4f)] public float meshJitter = D.meshJitter;
         [Range(3, 50)] public int convectionPointCount = D.convectionPointCount;
         [Range(1, 16)] public int convectionEvenness = D.convectionEvenness;
-        public float planetRadiusKm = D.planetRadiusKm;
+        [Tooltip("km. Physical radius used by the simulation (erosion), km³ readouts and the export. Does not change the preview size.")]
+        public float physicalRadiusKm = D.physicalRadiusKm;
 
         [Header("Initial Crust")]
         [Tooltip("True: near-uniform primordial crust; continents must differentiate. False: noise-seeded continents (testing).")]
@@ -76,6 +77,9 @@ namespace PlanetGen.Tectonics.MeshSim
         public bool animateOnPlay = false;
 
         [Header("Preview Mesh")]
+        [Tooltip("Display radius of the preview mesh and gizmos, in scene units. Display only: the simulation uses physicalRadiusKm.")]
+        [UnityEngine.Serialization.FormerlySerializedAs("planetRadiusKm")]
+        public float previewRadius = 10f;
         public bool showPreviewMesh = true;
         public Material previewMaterial;
         public bool showWireframe = true;
@@ -194,6 +198,22 @@ namespace PlanetGen.Tectonics.MeshSim
         public float convectionVigor = D.convectionVigor;
         [Tooltip("Extra RMS temperature x global heat (young planets convect harder).")]
         public float convectionYouthVigor = D.convectionYouthVigor;
+        [Tooltip("Lower bound on the RMS divisor of the vigour normalisation. Small values let per-step noise be amplified into hot/cold flicker once the cells' raw temperatures converge (0.001 = behaviour before the lifecycle).")]
+        public float convectionSpreadFloor = D.convectionSpreadFloor;
+
+        [Header("Convection Lifecycle (Experimental)")]
+        [Tooltip("Cells form, stay active for a variable time, decline, go dormant and re-form elsewhere. Off = immortal cells (behaviour before the lifecycle).")]
+        public bool enableConvectionLifecycle = D.enableConvectionLifecycle;
+        [Tooltip("Mean duration of a cell's active phase, Myr.")]
+        public float convectionLifetimeMyr = D.convectionLifetimeMyr;
+        [Tooltip("Active duration is uniform in lifetime x (1 +- this).")]
+        [Range(0f, 0.95f)] public float convectionLifetimeVariance = D.convectionLifetimeVariance;
+        [Tooltip("Duration of the forming ramp and of the declining ramp, Myr each.")]
+        public float convectionRampMyr = D.convectionRampMyr;
+        [Tooltip("Time a slot stays dormant before re-forming elsewhere, Myr.")]
+        public float convectionDormantMyr = D.convectionDormantMyr;
+        [Tooltip("Spawn placement: 0 = new cells form far from existing ones; higher values favour new upwellings under insulating (continental) crust.")]
+        public float convectionSpawnInsulationBias = D.convectionSpawnInsulationBias;
 
         [Header("Resistance & Coupling")]
         [Tooltip("Old crust divides the convective drive by up to (1 + this). Keep small: rigidity comes from the strength solve.")]
@@ -247,7 +267,7 @@ namespace PlanetGen.Tectonics.MeshSim
         public MeshSettings Settings() => new MeshSettings
         {
             seed = seed, targetVertexCount = targetVertexCount, convectionPointCount = convectionPointCount, convectionEvenness = convectionEvenness,
-            capacityMultiplier = capacityMultiplier, meshJitter = meshJitter, planetRadiusKm = planetRadiusKm,
+            capacityMultiplier = capacityMultiplier, meshJitter = meshJitter, physicalRadiusKm = physicalRadiusKm,
             uniformInitialCrust = uniformInitialCrust, initialCrustThicknessKm = initialCrustThicknessKm, initialCrustAgeMyr = initialCrustAgeMyr,
             initialThicknessVariationKm = initialThicknessVariationKm, continentCoverage = continentCoverage, continentNoiseScale = continentNoiseScale,
             oceanThicknessKm = oceanThicknessKm, continentThicknessKm = continentThicknessKm,
@@ -277,6 +297,10 @@ namespace PlanetGen.Tectonics.MeshSim
             plumeRadius = plumeRadius, convectionDrift = convectionDrift, temperatureNoise = temperatureNoise,
             insulationHeat = insulationHeat, insulationOnset = insulationOnset, surfaceCooling = surfaceCooling, subductionCool = subductionCool,
             feedbackRelaxPerMyr = feedbackRelaxPerMyr, convectionVigor = convectionVigor, convectionYouthVigor = convectionYouthVigor,
+            convectionSpreadFloor = convectionSpreadFloor,
+            enableConvectionLifecycle = enableConvectionLifecycle, convectionLifetimeMyr = convectionLifetimeMyr,
+            convectionLifetimeVariance = convectionLifetimeVariance, convectionRampMyr = convectionRampMyr,
+            convectionDormantMyr = convectionDormantMyr, convectionSpawnInsulationBias = convectionSpawnInsulationBias,
             ageResistance = ageResistance, ageSaturationMyr = ageSaturationMyr, velocityInertiaMyr = velocityInertiaMyr,
             plateCoupling = plateCoupling, slabPull = slabPull, plateRigidityPasses = plateRigidityPasses, constraintPasses = constraintPasses,
             subductThicknessDiffKm = subductThicknessDiffKm, subductDensityDiff = subductDensityDiff, riftOpenThreshold = riftOpenThreshold,
@@ -347,6 +371,26 @@ namespace PlanetGen.Tectonics.MeshSim
 
         PlanetPoint[] _live; int _liveCount;
 
+        // ---- flat map (equirectangular, built from the preview colours; see MeshMapJob) ----
+        public const int MapWidth = 1024, MapHeight = 512;
+        const float MapRequestTimeout = 2f;   // seconds: the map stops updating once nobody has asked for it this long
+        float _mapRequestTime = -1e9f;
+        Mesh _mapMesh; Material _mapMaterial; RenderTexture _mapRT; CommandBuffer _mapCmd;
+        NativeArray<float3> _mapVerts; NativeArray<Color32> _mapColors;
+        /// <summary>The latest flat map, or null before the first one. Updated whenever the preview is, while requested.</summary>
+        public RenderTexture MapTexture => _mapRT;
+        public bool MapWanted => Time.realtimeSinceStartup - _mapRequestTime < MapRequestTimeout;
+
+        /// <summary>Redraw the preview (and map) on the next tick, e.g. after changing debugView from code.</summary>
+        public void MarkPreviewDirty() => _previewDirty = true;
+
+        /// <summary>Asks for the flat map to be kept up to date (call every repaint while it is shown).</summary>
+        public void RequestMap()
+        {
+            if (!MapWanted || _mapRT == null) _previewDirty = true;
+            _mapRequestTime = Time.realtimeSinceStartup;
+        }
+
         // ================================================================== lifecycle
         void OnEnable()
         {
@@ -367,6 +411,7 @@ namespace PlanetGen.Tectonics.MeshSim
             DestroyPreview();
             SafeDestroy(_autoMaterial); _autoMaterial = null;
             SafeDestroy(_autoWire); _autoWire = null;
+            SafeDestroy(_mapMaterial); _mapMaterial = null;
         }
 
         void OnValidate() { _previewDirty = true; }
@@ -596,7 +641,7 @@ namespace PlanetGen.Tectonics.MeshSim
             _previewPending = true;
             var vj = new MeshPreviewVertexJob
             {
-                M = _run.CurrentParams, view = (int)debugView, radius = planetRadiusKm,
+                M = _run.CurrentParams, view = (int)debugView, radius = previewRadius,
                 V = s.V, O = s.O, vc = s.vc, alive = s.alive, faultType = s.faultType, blockId = s.blockId, pos = s.pos, vel = s.vel,
                 thickness = s.thickness, cfrac = s.cfrac, felsic = s.felsic, volume = s.volume, age = s.age,
                 faultActivity = s.faultActivity, orogeny = s.orogeny, hotspot = s.hotspot,
@@ -687,6 +732,7 @@ namespace PlanetGen.Tectonics.MeshSim
                     _mesh.SetIndices(_triIdx, MeshTopology.Triangles, 0, false);
                     if (showWireframe) { _mesh.SetIndices(_lineIdx, MeshTopology.Lines, 1, false); _linesUploaded = true; }
                     uploaded = true;
+                    if (MapWanted && HasSimulation) UpdateMap();
                 }
             }
 
@@ -804,10 +850,10 @@ namespace PlanetGen.Tectonics.MeshSim
                 _linesUploaded = false;
             }
 
-            if (!Mathf.Approximately(_meshBoundsRadius, planetRadiusKm))
+            if (!Mathf.Approximately(_meshBoundsRadius, previewRadius))
             {
-                _meshBoundsRadius = planetRadiusKm;
-                _mesh.bounds = new Bounds(Vector3.zero, Vector3.one * (planetRadiusKm * 2.2f));
+                _meshBoundsRadius = previewRadius;
+                _mesh.bounds = new Bounds(Vector3.zero, Vector3.one * (previewRadius * 2.2f));
                 _previewDirty = true;
             }
         }
@@ -830,8 +876,8 @@ namespace PlanetGen.Tectonics.MeshSim
             _mesh.SetIndices(_triIdx, MeshTopology.Triangles, 0, false);
             _mesh.SetIndices(_lineIdx, MeshTopology.Lines, 1, false);
             _linesUploaded = false;
-            _meshBoundsRadius = planetRadiusKm;
-            _mesh.bounds = new Bounds(Vector3.zero, Vector3.one * (planetRadiusKm * 2.2f));
+            _meshBoundsRadius = previewRadius;
+            _mesh.bounds = new Bounds(Vector3.zero, Vector3.one * (previewRadius * 2.2f));
 
             _previewGO = new GameObject("Tectonics Mesh Preview") { hideFlags = HideFlags.HideAndDontSave, layer = gameObject.layer };
             _previewGO.transform.SetParent(transform, false);
@@ -852,6 +898,65 @@ namespace PlanetGen.Tectonics.MeshSim
             if (_colors.IsCreated) _colors.Dispose();
             if (_triIdx.IsCreated) _triIdx.Dispose();
             if (_lineIdx.IsCreated) _lineIdx.Dispose();
+            DestroyMap();
+        }
+
+        // ================================================================== flat map
+        void UpdateMap()
+        {
+            var s = _run.State;
+            int n = s.TCap * 6;
+            if (_mapMesh == null || !_mapVerts.IsCreated || _mapVerts.Length != n)
+            {
+                DestroyMap();
+                _mapVerts = new NativeArray<float3>(n, Allocator.Persistent);
+                _mapColors = new NativeArray<Color32>(n, Allocator.Persistent);
+                var idx = new int[n];
+                for (int i = 0; i < n; i++) idx[i] = i;
+                _mapMesh = new Mesh { name = "Tectonics Map", indexFormat = IndexFormat.UInt32, hideFlags = HideFlags.HideAndDontSave };
+                _mapMesh.MarkDynamic();
+                _mapMesh.SetVertices(_mapVerts);
+                _mapMesh.SetColors(_mapColors);
+                _mapMesh.SetIndices(idx, MeshTopology.Triangles, 0, false);
+                _mapMesh.bounds = new Bounds(Vector3.zero, new Vector3(8f, 4f, 1f));
+            }
+            if (_mapRT == null)
+            {
+                _mapRT = new RenderTexture(MapWidth, MapHeight, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.sRGB)
+                { name = "Tectonics Map", hideFlags = HideFlags.HideAndDontSave, antiAliasing = 4, filterMode = FilterMode.Bilinear, wrapMode = TextureWrapMode.Clamp };
+                _mapRT.Create();
+            }
+            if (_mapMaterial == null)
+            {
+                var sh = Shader.Find("PlanetGen/TectonicMap");
+                if (sh == null) return;
+                _mapMaterial = new Material(sh) { name = "Tectonics Map (auto)", hideFlags = HideFlags.HideAndDontSave };
+            }
+
+            new MeshMapJob { V = s.V, triAlive = s.triAlive, pos = s.pos, colors = _colors, mapVerts = _mapVerts, mapColors = _mapColors }
+                .Schedule(s.TCap, 256).Complete();
+            const MeshUpdateFlags f = MeshUpdateFlags.DontRecalculateBounds | MeshUpdateFlags.DontValidateIndices;
+            _mapMesh.SetVertices(_mapVerts, 0, n, f);
+            _mapMesh.SetColors(_mapColors, 0, n, f);
+
+            _mapCmd ??= new CommandBuffer { name = "Tectonics Map" };
+            _mapCmd.Clear();
+            _mapCmd.SetRenderTarget(_mapRT);
+            _mapCmd.ClearRenderTarget(false, true, new Color(0.05f, 0.05f, 0.06f, 1f));
+            // renderIntoTexture = false: with true, the DirectX flip is applied on top of the one Unity already does
+            // for render textures and the map comes out upside down (verified by reading the texture back).
+            _mapCmd.SetViewProjectionMatrices(Matrix4x4.identity, GL.GetGPUProjectionMatrix(Matrix4x4.identity, false));
+            _mapCmd.DrawMesh(_mapMesh, Matrix4x4.identity, _mapMaterial, 0, 0);
+            Graphics.ExecuteCommandBuffer(_mapCmd);
+        }
+
+        void DestroyMap()
+        {
+            SafeDestroy(_mapMesh); _mapMesh = null;
+            if (_mapVerts.IsCreated) _mapVerts.Dispose();
+            if (_mapColors.IsCreated) _mapColors.Dispose();
+            if (_mapRT != null) { _mapRT.Release(); SafeDestroy(_mapRT); _mapRT = null; }
+            _mapCmd?.Release(); _mapCmd = null;
         }
 
         Material AutoMaterial()
@@ -888,7 +993,7 @@ namespace PlanetGen.Tectonics.MeshSim
         {
             if (!drawGizmos) return;
             Gizmos.matrix = transform.localToWorldMatrix;
-            float r = planetRadiusKm;
+            float r = previewRadius;
 
             if (drawFaultDirections)
             {
@@ -915,7 +1020,10 @@ namespace PlanetGen.Tectonics.MeshSim
             {
                 foreach (var c in ConvectionPoints)
                 {
-                    Gizmos.color = c.temp > 0 ? Color.red : Color.blue;
+                    // dormant slots grey; forming / declining cells fade with their amplitude
+                    var col = c.temp > 0 ? Color.red : Color.blue;
+                    Gizmos.color = c.phase == ConvPhase.Dormant ? new Color(0.5f, 0.5f, 0.5f, 0.6f)
+                                 : Color.Lerp(new Color(0.5f, 0.5f, 0.5f, 0.6f), col, Mathf.Clamp01(c.amplitude));
                     Gizmos.DrawWireSphere((Vector3)c.pos * r * 1.02f, r * 0.03f * Mathf.Max(0.3f, Mathf.Abs(c.temp)));
                 }
             }

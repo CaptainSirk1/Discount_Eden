@@ -1,0 +1,520 @@
+# Tectonics — Active Design Notes
+
+Living design document for the mesh tectonics simulation (`Assets/_Project/Scripts/Tectonics/`). The historical
+design and verification record is [TECTONICS_REVISION_2.md](../Archive/Tectonics/TECTONICS_REVISION_2.md) (archived).
+Status labels follow CLAUDE.md: **Confirmed**, **Decided**, **Experimental**, **Open**.
+
+## Phase 1 plan
+
+✅ done · 🔶 partly done · ⬜ not started
+
+**Step 0: Groundwork**
+- ✅ Batch runner (multi-seed headless runs, CSV and report output)
+- ✅ Evaluation metrics (continents and fragments, size distribution, contrast, aggregation, repetition)
+- ✅ Determinism check
+- ✅ Active design doc (this file)
+- ✅ Planet-scale split (`previewRadius` / `physicalRadiusKm`) and erosion re-tune (added during step 0)
+- ✅ Baseline at ~5k vertices, 5 seeds, 4000 Myr
+- ✅ Flat map view: Scene view overlay **Tectonics Map** (top right; toggle via the Overlays menu, `–` to minimise,
+  S / M / L sizes), equirectangular, current `debugView` colours plus convection cells (see "Flat map view" below)
+- ✅ Baseline at 20k (working resolution), 5 seeds, 4000 Myr
+- ✅ Calibrate the repetition metrics: the velocity lag curve shows the back-and-forth clearly (~700 Myr period, see "Baseline (20k)")
+- ✅ Find and fix the seed 2 ledger leak: erosion clamp, fixed with a donor flux limiter (see "Erosion flux limiter")
+- ⬜ Decide whether `TectonicsRuns/` is committed or git-ignored
+
+**Draft the geological output contract** (early, ahead of step 4)
+- 🔶 Field list, units, versioning; how live tuning interacts with reproducibility. Drafted in
+  [GEOLOGICAL_OUTPUT.md](GEOLOGICAL_OUTPUT.md) (2026-11-25); its open questions await the user's review.
+
+**Step 1: Convection point lifecycle**
+- ✅ Slot pool with an amplitude envelope (forming, active, declining, dormant), per-slot deterministic RNG
+  (see "Convection lifecycle")
+- ✅ Magma reservoir handoff from dying cells; amplitude-weighted normalisation; drift interaction
+- ✅ Advanced settings for lifetime, variance, ramp time, spawn placement
+- ✅ Flicker diagnostics: per-step temperature jitter and hot↔cold flip rate in snapshots and reports
+- ✅ Verify: ✅ lifecycle-off regression bit-identical; ✅ flicker gone (5k, 20k); ✅ determinism; ✅ ledger and
+  validator; ✅ ~700 Myr back-and-forth gone at 20k (see "Lifecycle results", item 5); ⬜ visual check in preview/map
+- ✅ Slower, more aggregated regime **accepted** (user, 2026-11-27): continents move at about half the baseline
+  speed and gather into fewer, larger landmasses, which the user judges more realistic. **Decided:** no
+  compensating change to the drive. Run-time cost is to be addressed by faster playback (step 4), not by changing
+  the model.
+
+**Step 2: Earth-like defaults**
+- ⬜ Agree numeric targets (continental coverage, size distribution, fragment counts, felsic content)
+- ⬜ Tune across seeds and checkpoints; confirm at 20k
+- ⬜ Erosion sub-stepping (cap binds above ~20k)
+- ⬜ **Larger default continents / supercontinent breakup** (user observation, 2026-11-25): a supercontinent heated
+  from below sheds many small chunks from its edges instead of splitting through the middle. Good for archipelago
+  worlds, wrong for Earth-like ones. Likely cause: crust strength depends only on the crust's own thermal age and
+  type (`MeshLimits.ThermalStrength` / `Stiffness`). Heat beneath doesn't weaken it, and `hotspot` is only displayed.
+  The strong old interior holds while the young margins yield. Probably needs a mechanism change, not just sliders.
+  **Leading candidate (to propose in step 2, not yet decided): (c) + (a) together.**
+  - (c) Persistent weakness along old collision sutures decides *where* continents break. This is the Wilson-cycle
+    pattern: the Atlantic reopened near the Iapetus / Appalachian–Caledonian suture, and rifts skirt cratons through
+    the belts between them.
+  - (a) Heat accumulated beneath a continent lowers its strength, deciding *when* it breaks. Pangaea's breakup
+    coincides with large igneous provinces: CAMP, Karoo–Ferrar, Paraná–Etendeka.
+  - Expected result: splits through the interior along old seams, with occasional marginal slivers
+    (microcontinents such as Madagascar and Zealandia do occur, just not as the main mode of breakup).
+  - Implementation notes for (c): a new per-vertex "inherited weakness" field, accumulated by collision and decaying
+    very slowly or not at all, carried through topology operations like `orogeny`. It must survive damage healing.
+    At 20k a suture is 1–2 vertices wide (~170 km at Earth radius). The field is also a candidate for the geological
+    export (old mountain belts, fault zones).
+  - (b) plume-head damage nucleation stays a fallback.
+  Re-check after step 1, since the lifecycle changes where heat accumulates. Metrics: fragment count rises while the
+  largest region's share barely falls.
+
+**Step 3: Basic and advanced generation settings**
+- 🔶 **Parameter audit** (user request, 2026-11-27): find advanced parameters with virtually no effect on the result
+  and propose them for removal or hard-coding, without losing anything that shapes the look. Static pass done;
+  one-at-a-time sensitivity sweep paused after the reference batch (see "Parameter audit")
+- ⬜ Basic controls → advanced parameter mapping (separate, testable)
+- ⬜ Decide how basic and advanced settings interact (sticky overrides vs "Custom")
+- ⬜ Calibrate each control so it moves its metric in one direction across seeds
+
+**Step 4: Geological output contract and historical selection**
+- ⬜ Implement the contract
+- ⬜ Low-res snapshots for the timeline, full keyframes, replay from the nearest keyframe
+- ⬜ Save the chosen planet's state outright
+- ⬜ **Fast playback and timestamp selection** (user priority, 2026-11-27): the inspector's Generate (instant)
+  button is not actually instant, so it is of little use. Give users ways to play through the simulation and reach
+  the timestamp they want as fast as possible. This belongs with the timeline and keyframe work above and the UI
+  of step 3; candidates to evaluate (not decided): run ahead at full speed with the preview off, then scrub
+  the recorded low-res snapshots; resume from the nearest keyframe.
+
+**Phase 2 (informs design only, not implemented now):** environment boundaries, sea level, realistic visualisation.
+
+## Confirmed requirements (from the Phase 1 brief)
+
+- Convection points form, persist for variable periods, decline and disappear; new ones form elsewhere. Transitions
+  are gradual, configurable, deterministic, and preserve material conservation.
+- Defaults produce broadly Earth-like planets, judged across several seeds and stages, not a single seed.
+- Continental crust coverage is not exposed land coverage; sea level is computed outside tectonics.
+- Basic, player-facing controls map onto combinations of advanced parameters; advanced parameters stay accessible.
+- A documented geological output contract; historical selection without storing every intermediate state.
+
+---
+
+## Evaluation harness (Experimental)
+
+### Purpose
+
+An objective, repeatable way to compare seeds, settings and code changes. Tuning (step 2), calibration of the
+basic controls (step 3) and the lifecycle work (step 1) are all judged with it.
+
+### Files
+
+- `MeshMetrics.cs` (runtime assembly): `MeshMetrics.Compute` (one `MeshSnapshot` per state),
+  `MeshMetrics.StateHash`, `MeshHistorySummary` (whole-run repetition measures). Read-only; nothing feeds back into
+  the simulation. **Not** a downstream data contract.
+- `Editor/TectonicsBatchRunner.cs`: `TectonicsBatch` (runner, scriptable) and `TectonicsBatchWindow`
+  (menu **Discount Eden → Tectonics → Batch Runner**).
+
+### How it runs
+
+- Uses `MeshRun` directly: the same Burst job pipeline as the `PlanetTectonicsMesh` component, without the preview
+  mesh. It runs a slice (~60 ms) of simulation per editor update, so the editor stays responsive. Runs are serial.
+- The reported wall time and Myr/s include idle time between editor updates, and Unity throttles updates while
+  the editor window is unfocused. They measure batch throughput, **not** simulation cost. Measure performance
+  separately (profiler or a focused, blocking run).
+- Settings come from the `PlanetTectonicsMesh` in the open scene (live values, including unsaved edits) or from
+  `MeshSettings.D`. Seed, vertex count and total time can be overridden per batch.
+- Samples every `sampleIntervalMyr` (default 50 Myr). The samples nearest the checkpoints (default 500, 1000, 2000,
+  3000, 4000 Myr), plus the last one, also run the full topology validator.
+- From code (e.g. Unity MCP `execute_code`):
+  `TectonicsBatch.StartBatch(new TectonicsBatchConfig { label = "x", firstSeed = 1, seedCount = 5, targetVertexCount = 5000 })`.
+
+### Output
+
+`<project>/TectonicsRuns/<yyyyMMdd_HHmmss>_<label>/` (outside `Assets/`, not imported by Unity):
+
+| File | Content |
+|---|---|
+| `samples.csv` | one row per seed per sample: every `MeshSnapshot` field, state hash, validator result |
+| `summary.csv` | one row per seed: history metrics, wall time, Myr/s, step count, dt |
+| `settings.json` | the `MeshSettings` actually used |
+| `report.md` | checkpoint table (mean ± sd, min..max over seeds), history table, final region sizes |
+| `determinism.md` | determinism check only: hash per sample for both runs |
+
+Whether `TectonicsRuns/` is committed (as baselines) or git-ignored is **Open**.
+
+### Metrics (definitions)
+
+Units: area fractions of the planet surface, km, Myr, rad/Myr.
+
+- **Continental** = thickness > 0.75 × `continentThicknessKm`, the same threshold as `MeshDiagnostics` and the
+  convection feedback. Felsic area (felsic share ≥ 0.5) and buoyant area (crust type ≥ 0.5) are reported alongside.
+- **Regions**: connected continental vertices, found by flood fill over mesh edges.
+  - continent: region ≥ 1% of the surface (Earth's smallest continent, Australia, is ~1.5%);
+  - fragment: smaller region with ≥ 3 vertices;
+  - speck: < 3 vertices (mesh noise, reported but not counted).
+- **largestShare**: share of all continental area in the largest region (≈ 1 for a supercontinent).
+- **aggregation**: |area-weighted mean position| of continental crust. 1 = all in one spot, ~0 = spread evenly.
+- **Contrast**: area-weighted mean thickness, `TMath.ElevationKm` elevation and age, continental vs oceanic.
+- **Ledger**: relative residual of the crust and felsic ledgers.
+
+Repetition metrics (`MeshHistorySummary`). Continental occupancy is binned on a 16 × 32 equal-area grid (uniform
+bands in z, equal longitude sectors: 512 bins, ~1000 km across on an Earth-sized planet). Samples before
+`spinUpMyr` (default 500) are ignored.
+
+- **turnover** = (share of bins that were ever mostly continental) / (mean share that is). 1 = continents never moved;
+  higher = they have visited more of the planet.
+- **recurrence** = mean, over samples, of the best occupancy correlation with any sample at least
+  `recurrenceGapMyr` (default 400) earlier. High = the planet keeps returning to earlier arrangements (static or
+  oscillating).
+- **lag correlation** at 100 / 250 / 500 / 1000 Myr = mean occupancy correlation of samples that far apart.
+  Healthy reorganisation decays toward 0 with lag; back-and-forth motion dips and rises again.
+
+- **Full lag curves** (`lagcurve.csv`, report section "Lag curves"), at every multiple of the sample interval up to
+  half the analysed span:
+  - occupancy correlation, as above;
+  - **velocity correlation**: cosine similarity of the binned, area-weighted continental velocity (per bin, a
+    tangent 3-vector; 0 where there is no continent). +1 = same motion, −1 = reversed.
+  - Back-and-forth motion shows as velocity negative at half the period and positive again at the full period.
+    Steady reorganisation decays toward 0. Occupancy alone cannot tell oscillation from drift; velocity can.
+
+The thresholds are heuristics chosen for continent-scale features. They may be refined as they are used.
+The repetition metrics in particular still need calibrating against runs that visibly do and don't repeat.
+
+### Determinism (Decided for the harness; cross-platform is Open)
+
+`MeshMetrics.StateHash` is an FNV-1a hash over the bit patterns of the authoritative state: live vertex slots with
+position, velocity, volume, felsic, age and damage; live triangles; convection cells and reservoirs; the ledger.
+The determinism check runs one seed twice, with 1 step per batch and 37 steps per batch, and compares hashes at
+every sample.
+
+Code review findings: every parallel job writes only its own index, and every reduction (spring solver, budget) is
+a serial `IJob`. So results do not depend on thread scheduling.
+
+Known ways to lose determinism, which matter for step 4 (historical reconstruction):
+- **Live tuning**: changing inspector values mid-run changes the trajectory, and nothing records it.
+- Burst float behaviour across CPUs and compiler versions (not tested; cross-platform determinism is **Open**).
+- A change to the code or the generation version.
+
+### Verification record
+
+| Date | Test | Scale | Result |
+|---|---|---|---|
+| 2026-11-25 | Compiles | — | no errors or warnings |
+| 2026-11-25 | Determinism check, seed 1 | ~5k verts, 500 Myr, 12 samples | identical hashes (1-step vs 37-step batches) |
+| 2026-11-25 | Batch smoke test, seeds 1–2 | ~5k verts, 1000 Myr | runs; validator ok at checkpoints; residual ~1e-9 |
+| 2026-11-25 | Planet-scale split compiles; scene migrated | 20k | erosionK at 20k is 0.983× the value before the split |
+| 2026-11-25 | Determinism check, seed 3 | ~20k verts, 200 Myr, 6 samples | identical hashes |
+| 2026-11-25 | Baseline, seeds 1–5 | ~5k verts, 4000 Myr | see "Baseline" below; seed 1 hash identical across two batches |
+| 2026-11-25 | Baseline, seeds 1–5 | ~20k verts, 4000 Myr | see "Baseline (20k)"; validator ok, residual ≤ 3e-8 |
+| 2026-11-26 | Lifecycle compiles (Unity, Burst) | — | no errors |
+| 2026-11-26 | Lifecycle off regression, seeds 1–5 | ~5k verts, 4000 Myr | all 415 sample hashes identical to the limiter baseline |
+| 2026-11-26 | Lifecycle on, scene settings, seeds 1–5 | ~5k verts, 4000 Myr | flicker gone; validator ok; residual ≤ 7.6e-8 |
+| 2026-11-26 | Determinism check, lifecycle on, seed 2 | ~5k verts, 1000 Myr, 22 samples | identical hashes |
+| 2026-11-27 | Lifecycle on, baseline settings, seeds 1–5 | ~20k verts, 4000 Myr | ~700 Myr oscillation gone; 0 flips; validator ok; residual ≤ 3e-8; see "Lifecycle results" item 5 |
+| 2026-11-25 | Erosion limiter re-run, seeds 1–5 | ~5k verts, 4000 Myr | final hashes of seeds 1, 3, 4, 5 identical to the pre-fix baseline (limiter never bound there); seed 2 differs from step 1036 as expected, max relative residual 2.5e-8 (was 2.7e-5) |
+
+### Baseline (after the planet-scale split, scene settings, before any step 1 change)
+
+Run `TectonicsRuns/20261125_143541_baseline_5k`: seeds 1–5, ~5k vertices (4842 at start), 4000 Myr, dt 1.822 Myr,
+scene settings (12 convection cells), physical radius 6371 km, erosion 1600 km²/Myr. Validator ok at every
+checkpoint for every seed. Seed 1 reproduced the same final state hash in a separate batch.
+
+| metric (mean over 5 seeds) | 500 Myr | 1000 | 2000 | 3000 | 4000 |
+|---|---|---|---|---|---|
+| continental area % | 30.2 | 31.3 | 33.3 | 35.3 | 36.1 |
+| felsic area % | 0.0 | 0.0 | 0.2 | 1.9 | 7.7 |
+| continents (≥ 1% of surface) | 3.2 | 3.6 | 3.8 | 4.4 | 3.6 |
+| fragments | 15.4 | 11.2 | 5.8 | 5.6 | 2.6 |
+| largest region, % of surface | 20.9 | 21.4 | 26.1 | 23.9 | 25.8 |
+| largest share of continental % | 69 | 68 | 78 | 68 | 71 |
+| elevation contrast km | 5.40 | 5.87 | 5.96 | 5.68 | 5.74 |
+| continental / oceanic thickness km | 38.4 / 9.6 | 40.7 / 8.3 | 41.0 / 8.3 | 39.2 / 8.5 | 38.7 / 8.2 |
+
+History, mean over seeds (spread between seeds is small): turnover 3.07, recurrence 0.43, lag correlation
++0.34 @ 100 Myr, −0.21 @ 250, −0.18 @ 500, −0.19 @ 1000. Mean aggregation 0.40, max 0.56.
+
+Observations, to be judged in steps 1–2 rather than here:
+- **One dominant landmass**: the largest region holds ~70% of all continental crust; few mid-sized continents.
+  Final region sizes, e.g. seed 1: 33.1, 4.4, 0.3 % of surface; seed 3 (most dispersed): 17.7, 3.6, 2.9, 2.7, 2.5, 1.3 %.
+- **Fragments are absorbed over time** (15 → 2.6).
+- **Felsic crust is nearly absent** until ~3 Gyr. Continents are mostly thick mafic crust.
+- **Repetition metrics show no long-lag rise** at the lags sampled. The persistent slightly negative correlation
+  (≈ −0.2) at every lag ≥ 250 Myr means continents sit where they were not, rather than returning; the metric has not
+  yet been calibrated against a run that visibly repeats (see Open questions).
+- **Ledger leak, pre-existing (fixed, see "Erosion flux limiter")**: seed 2 shows a single unbooked volume change of ~2.6×10⁵ km³ (relative 2.7e-5)
+  between 1870 and 1919 Myr. Below the 1e-4 warning threshold, but a real accounting gap. Reproducible: seed 2, 5k,
+  scene settings.
+- Batch throughput ~88 Myr/s at 5k with Unity focused (not a performance measurement, see above).
+
+### Baseline (20k): the reference for Phase 1
+
+Run `TectonicsRuns/20261125_161118_baseline_20k`: seeds 1–5, ~20k vertices, 4000 Myr, dt 0.891 Myr, same settings as
+the 5k baseline. Validator ok everywhere; ledger residual ≤ 3e-8 throughout (no leak events). This run used the code
+before the erosion flux limiter; the limiter is bit-identical wherever it does not bind.
+
+| metric (mean over 5 seeds) | 500 Myr | 1000 | 2000 | 3000 | 4000 |
+|---|---|---|---|---|---|
+| continental area % | 22.3 | 25.9 | 27.0 | 28.2 | 30.4 |
+| felsic area % | 0.0 | 0.0 | 0.3 | 1.9 | 3.3 |
+| continents (≥ 1% of surface) | 1.6 | 5.0 | 5.4 | 8.0 | 7.4 |
+| fragments | 88 | 40 | 15 | 6.0 | 7.2 |
+| largest region, % of surface | 15.4 | 11.9 | 14.9 | 13.3 | 13.2 |
+| largest share of continental % | 70 | 47 | 55 | 46 | 42 |
+| elevation contrast km | 5.28 | 5.72 | 6.04 | 6.11 | 6.02 |
+| continental / oceanic thickness km | 37.5 / 10.5 | 37.0 / 7.4 | 38.1 / 6.9 | 38.3 / 6.7 | 37.9 / 7.0 |
+
+History, mean over seeds: turnover 3.89, recurrence 0.33, mean aggregation 0.36 (max 0.61).
+
+**Repetition, calibrated (the key result).** The velocity lag curve oscillates with a ~700 Myr period in all five
+seeds. Continental motion reverses at ~350 Myr (mean velocity correlation −0.42) and returns at ~700 Myr (+0.52),
+then again at ~1400 Myr (+0.40). Per seed: minimum −0.40 to −0.45 at 300–350 Myr; following maximum +0.39 to
++0.63 at 650–750 Myr. Occupancy correlation follows the same rhythm but more weakly (−0.18 / +0.25), which is why
+occupancy-only metrics missed it at 5k. This matches the reported "back and forth along consistent paths".
+
+**Step 1 target:** the velocity lag curve should decay toward 0 and stay there (no positive peak at the
+~700 Myr period), while the ledger and validator stay clean.
+
+Likely mechanism (hypothesis, to check in step 1): the convection feedback acts as a thermal oscillator. Continents
+insulate the cell beneath them (`insulationHeat`); it heats, becomes an upwelling and pushes them away; exposed
+and subducting areas cool (`surfaceCooling`, `subductionCool`) and pull them back. Cells live forever in fixed
+places, so the cycle repeats. The period should scale with the heating/cooling/relaxation rates.
+
+**5k vs 20k (resolution sensitivity, archived doc §6.2):** at 20k, continental coverage is lower (30% vs 36% at
+4 Gyr), there are more continents (7.4 vs 3.6) and more fragments, and the largest region holds less of the
+continental crust (42% vs 71%). Tuning must be done, or at least confirmed, at 20k.
+
+Batch throughput at 20k: ~5 Myr/s (about 13 min per seed per 4 Gyr).
+
+---
+
+## Convection lifecycle (Experimental, Phase 1 step 1, 2026-11-26)
+
+Status: implemented; compiles in Unity (Burst) with no errors. Verified at 5k and 20k (see "Lifecycle results").
+A visual check in the preview and map is still to do.
+
+### Model
+
+The `convectionPointCount` cells are a fixed pool of slots. Each slot cycles through
+**Forming → Active → Declining → Dormant → (respawn elsewhere) Forming** (`ConvPhase`, `Convection.phase`).
+
+- **Amplitude envelope** (`Convection.amplitude`, 0..1): smoothstep ramp up over Forming, 1 while Active, ramp
+  down over Declining, 0 while Dormant. Measured against each phase's stored start and end, so live edits only
+  affect later phases. The drive uses `temp`, which already includes the amplitude, so a cell's push fades in and
+  out instead of switching.
+- **Durations**: Active is uniform in `convectionLifetimeMyr × (1 ± convectionLifetimeVariance)` (default 400 Myr
+  ± 50%); Forming and Declining last `convectionRampMyr` each (100); Dormant `convectionDormantMyr` (30).
+  At t = 0 every slot is Active and a random 5–100% of the way through its first lifetime, so deaths are staggered.
+- **Intrinsic strength** (`Convection.strength`): drawn at each birth, ±[0.3, 1]. `baseTemp` now mean-reverts toward
+  it instead of toward 0. This gives every lifetime a lasting character (upwelling or downwelling) that the
+  feedback modulates but cannot erase, and keeps the cells' temperatures spread apart (see "Flicker").
+- **Respawn** (`MeshBudgetJob.Respawn`): the slot's magma and relamination reservoirs pass to the nearest existing
+  cell, so material stays in transit and the ledger is untouched. The new position is the best of
+  `convectionEvenness` random candidates, scored by angular distance to the existing cells. With
+  `convectionSpawnInsulationBias` > 0, new upwellings favour insulated (continental) crust: the
+  supercontinent-insulation-plume idea, off by default. Feedback restarts at 0.
+- **Normalisation** (vigour): mean and rms are amplitude-weighted, so cells count only as far as they exist. The rms
+  divisor is bounded below by `convectionSpreadFloor` (default 0.05; was a fixed 1e-3).
+- **Drift** is scaled by amplitude; dormant slots don't drift, and they neither push nor are pushed by the
+  minimum-separation rule. They still own their nearest-cell partition, so magma assignment stays continuous.
+- **Determinism**: every lifecycle draw comes from a per-slot generator seeded by (planet seed, slot, generation,
+  purpose) (`ConvLife.SlotRng`). Transitions use absolute time `step × dt` only, so they are independent of batch
+  size. The shared crust-init RNG is not touched, so initial crust is unchanged.
+- **Lifecycle off** (`enableConvectionLifecycle = false`): every slot is Active with amplitude 1 and strength 0 (the
+  original immortal cells). Switching it on mid-run gives every cell a staggered remaining lifetime.
+
+`StateHash` mixes the lifecycle fields only once they differ from the immortal defaults. So with the lifecycle off
+and `convectionSpreadFloor = 0.001`, the code is meant to reproduce pre-lifecycle runs **bit for bit**. That is the
+first verification step.
+
+### Flicker (user report, 2026-11-26): confirmed, see "Lifecycle results"
+
+Observed: cells flicker between hot and cold more and more as a run goes on, and stop moving continents
+effectively. The cause as derived from the code (the measured jitter matches the estimate; the trigger turned out
+to be the recent scene settings, see results):
+
+- Surface cooling is proportional to each cell's **normalised** temperature (`saturate((temp + 1) / 2)`). That is a
+  restoring force on every cell's deviation from the mean, so it steadily removes the spread between the cells'
+  raw values.
+- The vigour normalisation divides by that spread (`vigor / rms`, floor 1e-3). As the spread shrinks, the gain grows.
+- The per-step noise in `baseTemp` (std ≈ 0.0027 per step at 20k) is amplified with it. A rough steady-state
+  estimate puts the raw spread near 0.003 and the gain near 150, i.e. temperature jumps of ~0.4 per step: white
+  noise in sign.
+- The spread erodes gradually, so the flicker grows over the run. The scene's lower `insulationHeat` (0.002 vs
+  0.012 default) removes one of the terms that keep cells apart.
+
+What addresses it: the intrinsic per-lifetime strength (a persistent spread source) and `convectionSpreadFloor`
+(caps the gain at vigor / 0.05 ≈ 12). Measured with the new diagnostics (`convDiag`, measurement only): mean
+|Δtemp| per live cell per step (`convJitter`) and hot↔cold sign flips with |temp| ≥ 0.1 on both sides, per cell
+per Gyr (`convFlipsPerCellGyr`). Both are in `samples.csv` and the report's checkpoint table.
+
+Also noted: the scene's `convectionDrift` is 0.01 rad/Myr, 50× the default. Hot cells chasing continents at that
+speed could itself be oscillatory. To be checked once the flicker is measured.
+
+### Verification plan
+
+1. Compile in Unity (Burst) with no console errors.
+2. **Regression**: lifecycle off, `convectionSpreadFloor = 0.001`, seeds 1–5 at 5k, 4000 Myr, same settings as
+   `20261125_172544_baseline_5k_limiter`. Final state hashes must match.
+3. **Flicker on the old model**: the run from step 2 gives jitter and flip rate per checkpoint. Confirm or reject
+   the hypothesis: does jitter grow over the run?
+4. **Lifecycle**: defaults on, seeds 1–5 at 20k, 4000 Myr. Compare with `20261125_161118_baseline_20k`. Targets: the
+   velocity lag curve decays with no ~700 Myr rebound; flicker low; validator ok; residual ≤ 1e-7.
+5. Determinism check (1 vs 37 steps per batch) with the lifecycle on, over at least one respawn (≥ 600 Myr).
+6. Visual check in the preview and map: cells fade in and out, dormant slots grey, no flicker.
+
+### Lifecycle results (2026-11-26)
+
+All at ~5k vertices, seeds 1–5, 4000 Myr unless noted. "Scene settings" = the scene as of 2026-11-26, which differs
+from the 2026-11-25 baselines in `convectionPointCount` 8 (was 12) and `barrierStiffness` 80 (was 10).
+
+1. **Regression, bit-identical.** Lifecycle off, `convectionSpreadFloor` 0.001, baseline settings pinned
+   (`20261126_145414_regression_lifecycle_off_5k_pinned`): all 415 sample state hashes equal
+   `20261125_172544_baseline_5k_limiter`.
+2. **Flicker reproduced on the old model** with scene settings (`20261126_144437_regression_lifecycle_off_5k`):
+
+   | old model, scene settings | 500 Myr | 1000 | 2000 | 3000 | 4000 |
+   |---|---|---|---|---|---|
+   | temp jitter per step | 0.034 | 0.038 | 0.215 | 0.451 | 0.395 |
+   | hot↔cold flips / cell / Gyr | 0 | 1 | 54 | 151 | 122 |
+   | continental speed / velRef | 0.89 | 1.25 | 0.73 | 0.26 | 0.26 |
+
+   On the baseline settings (run 1) the old model does **not** flicker (0 flips, jitter ~0.01). So the flicker is
+   triggered by the 8-cell / barrier-80 settings acting through the unbounded normalisation gain. Which of the two
+   triggers it was not isolated.
+3. **Lifecycle on, scene settings** (`20261126_151839_lifecycle_on_scene_5k`): flicker gone at every checkpoint
+   (0 flips, jitter 0.005–0.008). 6–8 of 8 cells live, ~13 births per Gyr per run. Validator ok; residual ≤ 7.6e-8.
+   The velocity lag curve decays from 0.77 (50 Myr) through 0 at ~380 Myr to a shallow minimum of −0.12 at
+   600–700 Myr, then +0.09 at ~1650 Myr. No ~700 Myr rebound. Occupancy correlation reaches 0 at ~1000 Myr.
+   History: recurrence 0.40 (old model on scene settings: 0.58), corr@1000 0.01 (0.27).
+   - **New observation, for step 2:** with the lifecycle, continental crust gathers into one dominant landmass. The
+     largest region holds 70–95% of continental area and there are 1–3 continents, against 15% / ~10 on the
+     flickering old model. Continental speed is 0.4–0.8 velRef. Plausibly the flicker had been fragmenting
+     continents. This bears directly on the step 2 targets (larger continents, breakup through the middle).
+4. **Determinism, lifecycle on** (`20261126_152826_determinism`): seed 2, 5k, 1000 Myr (~13 respawns), 1 vs 37 steps
+   per batch: identical at all 22 samples.
+5. **20k comparison** (2026-11-27, `20261127_112120_lifecycle_on_20k_baselineSettings`): lifecycle defaults on,
+   `convectionPointCount` 12 and `barrierStiffness` 10 pinned via `cfg.adjust` so the settings match
+   `20261125_161118_baseline_20k`. ~20k vertices, seeds 1–5, 4000 Myr.
+
+   | velocity lag correlation | 100 Myr | 350 | 700 | 1050 | 1400 |
+   |---|---|---|---|---|---|
+   | baseline (immortal cells) | 0.37 | −0.42 | **+0.52** | −0.33 | **+0.40** |
+   | lifecycle | 0.59 | 0.09 | −0.10 | −0.11 | −0.02 |
+
+   - **Target met:** the back-and-forth is gone. The curve decays through 0 at ~450 Myr to a shallow minimum
+     of −0.12 at 850–900 Myr and returns to ≈0 by 1400 Myr. No seed has a positive rebound above +0.08 (baseline
+     per-seed maxima +0.39..+0.63 at 650–750 Myr). Occupancy lag correlation decays to ≈0 by 750 Myr and stays
+     within ±0.05.
+   - Flicker: 0 flips at every checkpoint; jitter 0.003 per step. 8–12 of 12 cells live (mean 11.4), mean
+     amplitude 0.80, ~19 births per Gyr per run.
+   - Validator ok on all seeds; |residual| ≤ 3.0e-8. Throughput unchanged (~5 Myr/s, ~13 min per seed).
+   - History: turnover 3.91 (baseline 3.89), recurrence 0.32 (0.33), corr@1000 −0.05 (−0.12). corr@100 is 0.80
+     against 0.27: the baseline's low short-lag value was the reversal itself, not faster reorganisation.
+   - **Side effects (Open, for discussion):**
+
+     | at 4000 Myr unless noted (mean of seeds) | baseline | lifecycle |
+     |---|---|---|
+     | continental speed / velRef (1000 / 4000 Myr) | 1.58 / 1.14 | 0.81 / 0.45 |
+     | continents (mean over history) | 6.2 | 2.3 |
+     | largest share of continental % | 42 | 64 (91 at 3000) |
+     | continental age Myr | 2133 | 3006 |
+     | oceanic age Myr | 218 | 430 |
+     | felsic area % | 3.3 | 1.1 |
+
+     Continents move at roughly half the baseline speed, recycle less (older crust on both sides, less felsic
+     differentiation) and gather into 1–3 dominant landmasses. This matches the 5k observation (item 3). Likely
+     contributors, none isolated: mean amplitude 0.8 (forming and declining cells drive weakly), drift scaled
+     by amplitude, and the old reversals themselves generating a lot of motion. This is a tuning question for
+     step 2, not a correctness fault. Options: raise the drive to compensate, shorten the ramps, or accept the
+     slower, more aggregated regime and use step 2's breakup mechanism to split supercontinents.
+
+---
+
+## Parameter audit (Open, started 2026-11-27)
+
+Goal (user): drop advanced parameters that have virtually no effect on the result, without losing anything that
+shapes the look. Nothing is removed until the user has seen the list (removing settings needs approval).
+
+**Static pass (done):**
+- Every `MeshSettings` field reaches code the jobs read; no inspector field is disconnected.
+- Dead code: 20 `TectonicParams` fields left over from the point-cloud prototype are never read and no setting feeds
+  them (`spacing`, `interactR`, `minDist`, `collDist`, `gapDist`, `holeClear`, `sepStrength`, `capacity`, `subductRate`,
+  `openThreshold`, `riftStiffness`, `riftBlend`, `thinRate`, `crumpleThick`, `erosion`, `consumeDist`,
+  `expectNeighbors`, `voidFill`, `voidBias`, `invSpawnCell`). Safe internal cleanup.
+- Output-only parameters: `orogenyGain`, `orogenyDecayMyr`, `overridingThickening`, `arcGain`, `arcDecayMyr`,
+  `plumeThreshold`, `plumeRadius`, `eventFlashMyr`. The fields they shape (orogeny, arc, shear, extension, hotspot)
+  never feed back into the motion, but they drive the debug views and are planned export fields. A dynamics-only
+  test would wrongly rate them as useless. The two gains probably only set units and are the likeliest to be redundant.
+- `continentCoverage` and `continentNoiseScale` are used only when `uniformInitialCrust` is off (testing mode).
+
+**Sensitivity sweep (paused):** each parameter at ×0.5 and ×2 (fractions halfway to 0 and to 1; zero-default
+parameters one "on" value), 2 seeds, ~5k vertices, 1500 Myr, against four 0.1% nudges of the reference as the
+chaos-noise floor. Effect = time-mean (≥ 500 Myr) of the snapshot metrics, including new output-field columns
+(`meanOrogeny` … `meanDamage`, `elevationSdKm`). 183 batches, ~90 s each (~4.5 h).
+- Files in `TectonicsRuns/_sweep/`: `reference_settings.json` (scene settings frozen 2026-11-27, so later scene
+  edits do not move the reference), `param_sweep.cs.txt` (paste into the Unity MCP `execute_code` to start or
+  resume; batches with a complete report are skipped), `sweep_analyze.py` (ranks parameters by effect z-score).
+- Done so far: the reference batch only.
+- A 5k / 1500 Myr screen can miss slow effects: confirm the combined candidate list at 20k against the reference
+  before removing anything.
+- Batch runner support: `TectonicsBatch.StartQueue` runs batches back to back with reloads locked between them.
+
+## Flat map view (Experimental)
+
+- Files: `MeshMapJob` (`MeshPreviewJobs.cs`), `PlanetTectonicsMesh.UpdateMap` / `RequestMap` / `MapTexture`,
+  `Shaders/Tectonics/TectonicMap.shader`, `Editor/TectonicsMapOverlay.cs`.
+- Projection: equirectangular. Longitude = atan2(z, x), latitude = asin(y), in the planet's local frame. East is to
+  the right, matching the globe seen from outside.
+- Each live triangle is unwrapped to map space. Triangles crossing the 180° seam are drawn twice, once shifted
+  by a map width, so both edges are filled. The result is rendered into a 1024 × 512 render texture with the
+  preview's vertex colours, so every `debugView` works on the map.
+- The map updates only when the preview updates, and only while the overlay has asked for it in the last 2 s.
+  When hidden it costs nothing. It needs **Show Preview Mesh** on.
+- Display only; reads the preview, writes nothing back.
+- Known artefact: triangles touching the poles stretch across the full width (thin bands at the top and bottom
+  edges). This is inherent to the projection.
+- Verified 2026-11-25 at ~20k vertices: map pixels match preview vertex colours (mean RGB error 0.013 vs 0.52 for
+  a vertically flipped map); seam columns fully filled; view switching redraws while paused.
+
+## Erosion flux limiter (Decided, 2026-11-25)
+
+**Bug:** `MeshErosionJob` clamped a vertex's new volume at 0. When a small cell beside larger, thinner neighbours
+had more erosional outflow than volume, the clamp created the shortfall from nothing, with no ledger entry.
+Found with the harness: seed 2, 5k, a single event at step 1036 (1888 Myr), +2.59×10⁵ km³ (2.7e-5 relative),
+isolated stage by stage (erosion stage unbooked +2.589e5; all other stages balance to < 1 km³).
+
+**Fix:** `MeshErosionLimitJob`, a pre-pass computing each vertex's total outflow and a factor scaling it to at most
+99% of its volume (`SphereMeshState.erosionLimit`). `MeshErosionJob` scales each edge flux by its donor's factor,
+so both ends of an edge still agree and erosion stays exactly conservative. Where the outflow fits, the factor is
+exactly 1 and results are bit-identical. Verified: seed 2 state hash identical to the pre-fix run through step
+1035; at step 1036 one vertex was limited (factor 0.874) and the residual stayed ~100 km³ (1e-8); max |residual|
+to step 1100 was 135 km³.
+
+## Planet scale (Decided, 2026-11-25)
+
+The simulation is scale-free except for erosion: positions are on the unit sphere, speeds in rad/Myr, and only
+thickness is in physical km. The single `planetRadiusKm` setting was split in two:
+
+- `previewRadius` (component only, default 10 scene units): display size of the preview mesh and gizmos. It has
+  no effect on the simulation. Migrated from the old `planetRadiusKm` field (`FormerlySerializedAs`).
+- `physicalRadiusKm` (`MeshSettings`, default 6371): used by erosion (`erosionDiffusivityKm2PerMyr / R²`), km³
+  readouts, and later the geological export. Hidden from players; size stays relative in presentation.
+
+Why: when the default radius moved from 6371 to 10 (commit `60aba3f`), erosion silently jumped to its stability
+cap (`0.05 L² / dt`). Erosion then ignored its setting and depended on resolution: the cap is ∝ L, so 20k had half
+the erosion of 5k.
+
+The erosion default was re-tuned from 50 to **1600 km²/Myr**, which matches the effective erosion at the 20k
+working resolution before the split (measured ratio 0.983). Effect on other resolutions: at 5k erosion is now about
+half of what it was before the split (there, the old cap was 2× higher).
+
+Known limitation: the cap still binds above ~20k vertices (at 80k it is ~820 km²/Myr). Erosion therefore weakens
+at higher resolution until erosion is sub-stepped (**Open**).
+
+## Open questions
+- **Resolution sensitivity** (archived doc §6.2): 20k moves ~2× faster than 5k. Baselines at 5k are quick; settings
+  tuning should be confirmed at the working resolution (20k).
+- Whether `TectonicsRuns/` is committed or ignored.
+- **Calibrating the repetition metrics.** The reported "back and forth along consistent paths" is not yet visible in
+  turnover / recurrence / lag correlation at 5k. Either it shows at other lags, at 20k, or in motion direction rather
+  than occupancy. Next: a finer lag curve, and a run at 20k, checked against what the preview shows.
+- ~~Domain reloads during batches~~ (resolved 2026-11-25): focusing Unity triggered domain reloads that killed runs,
+  sometimes with no changed files. The runner now calls `EditorApplication.LockReloadAssemblies` while running
+  (scripts still compile; the reload is applied when the batch ends or is cancelled). Entering Play mode stops the
+  batch with partial output. Verified: a forced refresh and recompile during a 20k batch did not interrupt it.

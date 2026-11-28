@@ -15,7 +15,10 @@ namespace PlanetGen.Tectonics.MeshSim
     {
         // seed & resolution
         public int seed, targetVertexCount, convectionPointCount, convectionEvenness;
-        public float capacityMultiplier, meshJitter, planetRadiusKm;
+        public float capacityMultiplier, meshJitter;
+        /// <summary>km. Physical planet radius: the only setting with horizontal physical units. Used by erosion
+        /// (km^2/Myr), km^3 reporting and (later) the geological export. Independent of the preview's display size.</summary>
+        public float physicalRadiusKm;
         // initial crust
         public bool uniformInitialCrust;
         public float initialCrustThicknessKm, initialCrustAgeMyr, initialThicknessVariationKm, continentCoverage, continentNoiseScale;
@@ -50,6 +53,10 @@ namespace PlanetGen.Tectonics.MeshSim
         // convection
         public float convectionStrength, convectionRadiusScale, plumeThreshold, plumeRadius, convectionDrift, temperatureNoise;
         public float insulationHeat, insulationOnset, surfaceCooling, subductionCool, feedbackRelaxPerMyr, convectionVigor, convectionYouthVigor;
+        public float convectionSpreadFloor;
+        // convection lifecycle (Experimental, Phase 1 step 1)
+        public bool enableConvectionLifecycle;
+        public float convectionLifetimeMyr, convectionLifetimeVariance, convectionRampMyr, convectionDormantMyr, convectionSpawnInsulationBias;
         // resistance & coupling
         public float ageResistance, ageSaturationMyr, velocityInertiaMyr, plateCoupling, slabPull;
         public int plateRigidityPasses, constraintPasses;
@@ -66,7 +73,7 @@ namespace PlanetGen.Tectonics.MeshSim
         public static readonly MeshSettings D = new MeshSettings
         {
             seed = 12345, targetVertexCount = 20000, convectionPointCount = 14, convectionEvenness = 6,
-            capacityMultiplier = 2f, meshJitter = 0.15f, planetRadiusKm = 10f,
+            capacityMultiplier = 2f, meshJitter = 0.15f, physicalRadiusKm = 6371f,
 
             uniformInitialCrust = true, initialCrustThicknessKm = 25f, initialCrustAgeMyr = 0f, initialThicknessVariationKm = 0.5f,
             continentCoverage = 0.3f, continentNoiseScale = 1.3f, oceanThicknessKm = 7f, continentThicknessKm = 35f,
@@ -91,12 +98,15 @@ namespace PlanetGen.Tectonics.MeshSim
             enableSubductionSink = true, enableRifting = true, enableMagmatism = true,
             initialFelsicFraction = 0f, felsicBuoyantColumnKm = 15f,
             delaminationRatePerMyr = 0.02f,
-            riftCrustThicknessKm = 7f, minimumCrustKm = 3.5f, erosionDiffusivityKm2PerMyr = 50f, erosionBaseKm = 35f, erosionRecycleFraction = 0f,
+            riftCrustThicknessKm = 7f, minimumCrustKm = 3.5f, erosionDiffusivityKm2PerMyr = 1600f, erosionBaseKm = 35f, erosionRecycleFraction = 0f,
             magmaticReturnFraction = 0.15f, magmaticYouthBoost = 1f, magmaReleaseMyr = 20f, magmaticFelsicFraction = 0.5f, felsicSubductionFraction = 0.15f,
 
             convectionStrength = 0.003f, convectionRadiusScale = 1.3f, plumeThreshold = 0.7f, plumeRadius = 0.3f, convectionDrift = 0.0002f,
             temperatureNoise = 0.005f, insulationHeat = 0.012f, insulationOnset = 0.5f, surfaceCooling = 0.008f, subductionCool = 0.5f,
             feedbackRelaxPerMyr = 0.005f, convectionVigor = 0.45f, convectionYouthVigor = 0.25f,
+            convectionSpreadFloor = 0.05f,
+            enableConvectionLifecycle = true, convectionLifetimeMyr = 400f, convectionLifetimeVariance = 0.5f,
+            convectionRampMyr = 100f, convectionDormantMyr = 30f, convectionSpawnInsulationBias = 0f,
 
             ageResistance = 0.5f, ageSaturationMyr = 300f, velocityInertiaMyr = 20f, plateCoupling = 0.9f, slabPull = 0.002f,
             plateRigidityPasses = 0, constraintPasses = 6,
@@ -174,7 +184,7 @@ namespace PlanetGen.Tectonics.MeshSim
             };
             float lo = math.min(S.minEdgeLength, S.maxEdgeLength * 0.45f);   // splits must never produce collapsible halves
             float G = GlobalThermalAge(timeMyr, S.enablePlanetaryCooling, S.planetaryCoolingTimescaleMyr, S.maxGlobalThermalAgeMyr);
-            float r2 = math.max(S.planetRadiusKm, 1f) * math.max(S.planetRadiusKm, 1f);
+            float r2 = math.max(S.physicalRadiusKm, 1f) * math.max(S.physicalRadiusKm, 1f);
             // erosion: km^2/Myr -> unit-sphere area / Myr, capped for explicit-diffusion stability
             float erosionK = math.min(S.erosionDiffusivityKm2PerMyr / r2, 0.05f * L * L / math.max(dt, 1e-3f));
             return new MeshParams
@@ -222,6 +232,15 @@ namespace PlanetGen.Tectonics.MeshSim
                 surfaceCool = S.surfaceCooling, insulationOnset = math.saturate(S.insulationOnset),
                 vigor = math.max(0f, S.convectionVigor + S.convectionYouthVigor *
                         (S.enablePlanetaryCooling ? math.saturate(1f - G / math.max(S.maxGlobalThermalAgeMyr, 1e-3f)) : 0.5f)),
+                spreadFloor = math.max(1e-4f, S.convectionSpreadFloor),
+
+                convLife = S.enableConvectionLifecycle,
+                convLifeMyr = math.max(1f, S.convectionLifetimeMyr),
+                convLifeVar = math.clamp(S.convectionLifetimeVariance, 0f, 0.95f),
+                convRampMyr = math.max(0f, S.convectionRampMyr),
+                convDormantMyr = math.max(0f, S.convectionDormantMyr),
+                convSpawnBias = math.max(0f, S.convectionSpawnInsulationBias),
+                convSpawnCandidates = math.max(1, S.convectionEvenness),
             };
         }
 
@@ -287,9 +306,15 @@ namespace PlanetGen.Tectonics.MeshSim
         public static MeshErosionJob Erosion(SphereMeshState s, in MeshParams M, float dt) => new MeshErosionJob
         {
             M = M, dt = dt, V = s.V, O = s.O, vc = s.vc, alive = s.alive, pos = s.pos,
-            volume = s.volume, felsic = s.felsic, area = s.area, thickness = s.thickness, cfrac = s.cfrac,
+            volume = s.volume, felsic = s.felsic, area = s.area, thickness = s.thickness, cfrac = s.cfrac, erosionLimit = s.erosionLimit,
             volumeTmp = s.volumeTmp, felsicTmp = s.felsicTmp, sinkErosion = s.sinkErosion, sinkErosionFelsic = s.sinkErosionFelsic,
             moveErosion = s.moveErosion
+        };
+
+        public static MeshErosionLimitJob ErosionLimit(SphereMeshState s, in MeshParams M, float dt) => new MeshErosionLimitJob
+        {
+            M = M, dt = dt, V = s.V, O = s.O, vc = s.vc, alive = s.alive, pos = s.pos,
+            volume = s.volume, area = s.area, thickness = s.thickness, erosionLimit = s.erosionLimit
         };
 
         public static MeshErosionApplyJob ErosionApply(SphereMeshState s, in MeshParams M) => new MeshErosionApplyJob
@@ -328,7 +353,7 @@ namespace PlanetGen.Tectonics.MeshSim
             sinkFelsic = s.sinkFelsic, sinkErosionFelsic = s.sinkErosionFelsic, sinkDelam = s.sinkDelam, sinkDelamFelsic = s.sinkDelamFelsic,
             accrete = s.accrete, ledger = s.ledger, pool = s.convPool, accretePool = s.convAccrete,
             sumCont = s.convSumCont, sumSub = s.convSumSub, cellArea = s.convArea, contArea = s.convContArea,
-            cellArcW = s.convArcW, subCnt = s.convSub
+            cellArcW = s.convArcW, subCnt = s.convSub, diag = s.convDiag
         };
 
         /// <summary>One full simulation step, chained after <paramref name="dep"/>. M must already carry this step's
@@ -355,6 +380,7 @@ namespace PlanetGen.Tectonics.MeshSim
             h = Integrate(s, M, dt).Schedule(cap, 256, h);
             if (M.erosionK > 0f)
             {
+                h = ErosionLimit(s, M, dt).Schedule(cap, 256, h);
                 h = Erosion(s, M, dt).Schedule(cap, 256, h);
                 h = ErosionApply(s, M).Schedule(cap, 512, h);
             }
@@ -383,7 +409,17 @@ namespace PlanetGen.Tectonics.MeshSim
                     if (maxDot < bestScore) { bestScore = maxDot; best = cand; }
                 }
                 float t = (rng.NextBool() ? 1f : -1f) * rng.NextFloat(0.3f, 1f);
-                s.conv[k] = new Convection { pos = best, temp = t, baseTemp = t, feedback = 0f };
+                // lifecycle draws use the slot's own RNG, never the shared one, so crust init is unchanged
+                var cell = new Convection { pos = best, temp = t, baseTemp = t, feedback = 0f, amplitude = 1f, phase = ConvPhase.Active,
+                                         phaseStart = 0f, phaseEnd = float.MaxValue, strength = 0f, generation = 0 };
+                if (M.convLife)
+                {
+                    // start Active, staggered: each slot is a random way through its first lifetime
+                    var r = ConvLife.SlotRng(P.seed, k, 0u, ConvLife.SaltInit);
+                    cell.strength = t;
+                    cell.phaseEnd = ConvLife.ActiveDuration(ref r, M) * r.NextFloat(0.05f, 1f);
+                }
+                s.conv[k] = cell;
             }
 
             var live = new List<int>();
@@ -529,6 +565,6 @@ namespace PlanetGen.Tectonics.MeshSim
             return h;
         }
 
-        public MeshDiagnostics Diagnostics() => MeshDiagnostics.Compute(State, CurrentParams, Settings.planetRadiusKm, TimeMyr);
+        public MeshDiagnostics Diagnostics() => MeshDiagnostics.Compute(State, CurrentParams, Settings.physicalRadiusKm, TimeMyr);
     }
 }

@@ -101,6 +101,28 @@ namespace PlanetGen.Tectonics.MeshSim
         public float surfaceCool;     // exposed-mantle cooling per Myr
         public float insulationOnset; // crust fraction at which crust starts to insulate (1 = only full continents)
         public float vigor;           // target RMS cell temperature this step (0 = feedback sets the scale, as before)
+        public float spreadFloor;     // lower bound on the RMS divisor of the vigour normalisation (limits noise gain)
+
+        // ---- convection lifecycle (Experimental, Phase 1 step 1) ----
+        public bool convLife;          // cells form, live, decline, go dormant and respawn elsewhere
+        public float convLifeMyr;      // mean Active duration
+        public float convLifeVar;      // 0..0.95: Active duration is uniform in convLifeMyr x (1 +- convLifeVar)
+        public float convRampMyr;      // duration of Forming and of Declining
+        public float convDormantMyr;   // duration of Dormant
+        public float convSpawnBias;    // >= 0: weight of crustal insulation in placing new upwellings (0 = spacing only)
+        public int convSpawnCandidates;// best-candidate samples per respawn
+    }
+
+    /// <summary>Layout of SphereMeshState.convDiag (cumulative since Begin).</summary>
+    public static class ConvDiag
+    {
+        public const int
+            JitterSum = 0,   // sum over steps and live cells of |temp change| in one step
+            Flips = 1,       // live-cell steps where temp crossed from >= +0.1 to <= -0.1 or back
+            CellSteps = 2,   // live-cell steps counted (live = amplitude > 0)
+            Births = 3,      // respawns
+            Count = 4;
+        public const float FlipBand = 0.1f;
     }
 
     public static class MeshTopo
@@ -171,6 +193,9 @@ namespace PlanetGen.Tectonics.MeshSim
         /// <summary>Differentiated (felsic, continental-type) part of each vertex's volume, 0..volume. Carried with the
         /// volume by every operation; created only by arc magmatism (and the initial crust).</summary>
         public NativeArray<float> felsic, felsicTmp;
+        /// <summary>Per-vertex erosion outflow limiter 0..1 (MeshErosionLimitJob): keeps any vertex from eroding more
+        /// volume than it holds, so erosion stays exactly conservative. 1 almost everywhere.</summary>
+        public NativeArray<float> erosionLimit;
         /// <summary>Derived mechanical crust type 0..1 (MeshLimits.CrustType), kept in sync with thickness.</summary>
         public NativeArray<float> cfrac;
         // vertex attributes
@@ -189,6 +214,9 @@ namespace PlanetGen.Tectonics.MeshSim
         public NativeArray<float> convArea, convContArea, convArcW;
         public NativeArray<int> convSub;
         public NativeArray<double> convPool, convAccrete;
+        /// <summary>Cumulative convection diagnostics (layout: ConvDiag). Measurement only: not hashed, never read
+        /// back by the simulation.</summary>
+        public NativeArray<double> convDiag;
 
         // spring solver (MeshSolverJobs) work buffers
         public NativeArray<float3> sb, sr, sz, sp, sAp, sx;
@@ -223,6 +251,7 @@ namespace PlanetGen.Tectonics.MeshSim
             volume = Alloc<float>(vCap); area = Alloc<float>(vCap); areaNew = Alloc<float>(vCap);
             thickness = Alloc<float>(vCap); volumeTmp = Alloc<float>(vCap);
             felsic = Alloc<float>(vCap); felsicTmp = Alloc<float>(vCap); cfrac = Alloc<float>(vCap);
+            erosionLimit = Alloc<float>(vCap);
 
             pos = Alloc<float3>(vCap); posTmp = Alloc<float3>(vCap); vel = Alloc<float3>(vCap);
             velNext = Alloc<float3>(vCap); velTmp = Alloc<float3>(vCap); spreadVel = Alloc<float3>(vCap);
@@ -243,6 +272,7 @@ namespace PlanetGen.Tectonics.MeshSim
             convSumCont = Alloc<float3>(convCount); convSumSub = Alloc<float3>(convCount);
             convArea = Alloc<float>(convCount); convContArea = Alloc<float>(convCount); convArcW = Alloc<float>(convCount);
             convSub = Alloc<int>(convCount); convPool = Alloc<double>(convCount); convAccrete = Alloc<double>(convCount);
+            convDiag = Alloc<double>(ConvDiag.Count);
             ledger = Alloc<double>(MeshLedger.Count);
             sb = Alloc<float3>(vCap); sr = Alloc<float3>(vCap); sz = Alloc<float3>(vCap); sp = Alloc<float3>(vCap);
             sAp = Alloc<float3>(vCap); sx = Alloc<float3>(vCap);

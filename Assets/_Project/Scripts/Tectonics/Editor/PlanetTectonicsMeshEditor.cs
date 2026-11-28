@@ -94,7 +94,7 @@ namespace PlanetGen.Tectonics.MeshSim.EditorTools
                             $"stress mean {dg.meanStress:F3}, continental {dg.continentalStress:F3}   ·   continental achieved opening {dg.continentalAchieved:F2}", mini);
                         EditorGUILayout.LabelField(
                             $"speed mean {dg.meanSpeed / t.velocityReference:F2}, continental {dg.continentalSpeed / t.velocityReference:F2} x velocityReference   ·   " +
-                            $"cells {dg.minConvTemp:F2} .. {dg.maxConvTemp:F2} (mean |T| {dg.meanAbsConvTemp:F2})   ·   continental vertices subducted {t.ContinentalSubducted}", mini);
+                            $"cells {dg.liveConvCells} live, {dg.convBirths} born, T {dg.minConvTemp:F2} .. {dg.maxConvTemp:F2} (mean |T| {dg.meanAbsConvTemp:F2})   ·   continental vertices subducted {t.ContinentalSubducted}", mini);
                     }
 
                     _showTrends = EditorGUILayout.Foldout(_showTrends, "Trends over geological time", true);

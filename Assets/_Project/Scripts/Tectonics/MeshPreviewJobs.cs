@@ -198,4 +198,54 @@ namespace PlanetGen.Tectonics.MeshSim
             }
         }
     }
+
+    /// <summary>
+    /// Flat map (equirectangular): every live triangle, unwrapped to (longitude / pi, latitude / (pi/2)) in [-1, 1],
+    /// coloured with the preview's vertex colours. Six output vertices per triangle slot: the triangle, plus a copy
+    /// shifted by one map width for triangles that cross the 180-degree seam (degenerate otherwise), so both edges
+    /// of the map are filled. Longitude = atan2(z, x), latitude = asin(y) in the planet's local frame.
+    /// </summary>
+    [BurstCompile]
+    public struct MeshMapJob : IJobParallelFor
+    {
+        [ReadOnly] public NativeArray<int> V;
+        [ReadOnly] public NativeArray<byte> triAlive;
+        [ReadOnly] public NativeArray<float3> pos;
+        [ReadOnly] public NativeArray<UnityEngine.Color32> colors;
+        [WriteOnly, NativeDisableParallelForRestriction] public NativeArray<float3> mapVerts;
+        [WriteOnly, NativeDisableParallelForRestriction] public NativeArray<UnityEngine.Color32> mapColors;
+
+        public static float2 MapCoord(float3 p)
+            => new float2(math.atan2(p.z, p.x) / math.PI, math.asin(math.clamp(p.y, -1f, 1f)) / (0.5f * math.PI));
+
+        public void Execute(int t)
+        {
+            int o = t * 6;
+            if (triAlive[t] == 0)
+            {
+                for (int k = 0; k < 6; k++) { mapVerts[o + k] = new float3(-10f, -10f, 0f); mapColors[o + k] = default; }
+                return;
+            }
+            float2 a = MapCoord(pos[V[t * 3]]), b = MapCoord(pos[V[t * 3 + 1]]), c = MapCoord(pos[V[t * 3 + 2]]);
+            bool seam = math.max(a.x, math.max(b.x, c.x)) - math.min(a.x, math.min(b.x, c.x)) > 1f;
+            if (seam)
+            {
+                if (a.x < 0f) a.x += 2f;
+                if (b.x < 0f) b.x += 2f;
+                if (c.x < 0f) c.x += 2f;
+            }
+            var c0 = colors[V[t * 3]]; var c1 = colors[V[t * 3 + 1]]; var c2 = colors[V[t * 3 + 2]];
+            mapVerts[o] = new float3(a, 0f); mapVerts[o + 1] = new float3(b, 0f); mapVerts[o + 2] = new float3(c, 0f);
+            mapColors[o] = c0; mapColors[o + 1] = c1; mapColors[o + 2] = c2;
+            if (seam)
+            {
+                mapVerts[o + 3] = new float3(a.x - 2f, a.y, 0f); mapVerts[o + 4] = new float3(b.x - 2f, b.y, 0f); mapVerts[o + 5] = new float3(c.x - 2f, c.y, 0f);
+                mapColors[o + 3] = c0; mapColors[o + 4] = c1; mapColors[o + 5] = c2;
+            }
+            else
+            {
+                for (int k = 3; k < 6; k++) { mapVerts[o + k] = new float3(-10f, -10f, 0f); mapColors[o + k] = default; }
+            }
+        }
+    }
 }

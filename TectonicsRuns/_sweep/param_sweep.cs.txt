@@ -1,0 +1,45 @@
+// Parameter audit sweep (TECTONICS.md, "Parameter audit"). Paste into Unity MCP execute_code to start or resume.
+// Reference = reference_settings.json (scene settings frozen 2026-11-27), not the live scene.
+// Batches that already have a complete report.md are skipped, so this resumes where it stopped.
+// Analyse with: python TectonicsRuns/_sweep/sweep_analyze.py
+var T = typeof(PlanetGen.Tectonics.MeshSim.MeshSettings);
+string runs = System.IO.Path.GetFullPath(System.IO.Path.Combine(UnityEngine.Application.dataPath, "..", "TectonicsRuns"));
+var refS = UnityEngine.JsonUtility.FromJson<PlanetGen.Tectonics.MeshSim.MeshSettings>(System.IO.File.ReadAllText(System.IO.Path.Combine(runs, "_sweep", "reference_settings.json")));
+string[] scal = {"initialCrustThicknessKm","initialThicknessVariationKm","oceanThicknessKm","continentThicknessKm",
+ "planetaryCoolingTimescaleMyr","maxGlobalThermalAgeMyr","thermalStrengthRefMyr",
+ "barrierStart","barrierStiffness","barrierAgeFactor","gravitySpreading","gravityLock","gravityLockMarginKm","maxThicknessKm",
+ "plateCoherenceRad","compressiveStressWeight","rigidBlockDamageLimit",
+ "extensionStiffness","extensionAgeFactor","extensionThicknessFactor","fracturedCrustResistance","damageNucleation","extensionYield","extensionDamageRate","damageHealThreshold","extensionDamageHealing","riftDamageThreshold",
+ "felsicBuoyantColumnKm","delaminationRatePerMyr","riftCrustThicknessKm","minimumCrustKm","erosionDiffusivityKm2PerMyr","erosionBaseKm","magmaticYouthBoost","magmaReleaseMyr",
+ "convectionStrength","convectionRadiusScale","convectionDrift","temperatureNoise","insulationHeat","surfaceCooling","subductionCool","feedbackRelaxPerMyr","convectionVigor","convectionYouthVigor","convectionSpreadFloor",
+ "convectionLifetimeMyr","convectionRampMyr","convectionDormantMyr",
+ "ageResistance","ageSaturationMyr","velocityInertiaMyr","slabPull",
+ "subductThicknessDiffKm","subductDensityDiff","riftOpenThreshold",
+ "velocityReference","faultThreshold","faultMemoryMyr","transformDominance",
+ "orogenyGain","orogenyDecayMyr","overridingThickening","arcGain","arcDecayMyr","plumeThreshold","plumeRadius",
+ "maxStepFraction","meshJitter","compressionMergeLength","sliverAltitude","strengthSolveTolerance"};
+string[] frac = {"oceanicCoherenceFactor","continentalRigidity","damageWeakening","magmaticReturnFraction","magmaticFelsicFraction","felsicSubductionFraction","insulationOnset","convectionLifetimeVariance","plateCoupling"};
+string[] ints = {"rigidBlockMinVertices","convectionEvenness","constraintPasses","strengthSolveIterations","convectionPointCount"};
+var zeroOn = new System.Collections.Generic.Dictionary<string,object>{{"initialCrustAgeMyr",200f},{"initialFelsicFraction",0.2f},{"erosionRecycleFraction",0.3f},{"convectionSpawnInsulationBias",2f},{"relaxation",0.2f},{"plateRigidityPasses",2}};
+var list = new System.Collections.Generic.List<PlanetGen.Tectonics.MeshSim.EditorTools.TectonicsBatchConfig>();
+int skipped = 0;
+System.Action<string,string,object> add = (name, tag, val) => {
+  var f = T.GetField(name); if (f == null) throw new System.Exception("no field " + name);
+  string label = "sweep_" + name + "_" + tag;
+  foreach (var d in System.IO.Directory.GetDirectories(runs, "*_" + label)) {
+    var rp = System.IO.Path.Combine(d, "report.md");
+    if (System.IO.File.Exists(rp) && !System.IO.File.ReadAllText(rp).Contains("PARTIAL")) { skipped++; return; }
+  }
+  var c = new PlanetGen.Tectonics.MeshSim.EditorTools.TectonicsBatchConfig { label = label, firstSeed = 1, seedCount = 2, useScenePlanetSettings = false, checkpointsMyr = "500,1000,1500", spinUpMyr = 500, lagsMyr = "100,250,500" };
+  c.adjust = s => { object o = refS; if (val != null) f.SetValue(o, val); var r = (PlanetGen.Tectonics.MeshSim.MeshSettings)o; r.targetVertexCount = 5000; r.totalTimeMyr = 1500; return r; };
+  list.Add(c);
+};
+add("temperatureNoise","ref",null);
+string[] nulls = {"temperatureNoise","slabPull","erosionDiffusivityKm2PerMyr","convectionStrength"};
+foreach (var n in nulls) add(n, "null", (float)T.GetField(n).GetValue(refS) * 1.001f);
+foreach (var n in scal) { float v = (float)T.GetField(n).GetValue(refS); add(n,"lo",v*0.5f); add(n,"hi",v*2f); }
+foreach (var n in frac) { float v = (float)T.GetField(n).GetValue(refS); add(n,"lo",v*0.5f); add(n,"hi",(1f+v)*0.5f); }
+foreach (var n in ints) { int v = (int)T.GetField(n).GetValue(refS); add(n,"lo",System.Math.Max(1, v/2)); add(n,"hi",v*2); }
+foreach (var kv in zeroOn) add(kv.Key,"on",kv.Value);
+PlanetGen.Tectonics.MeshSim.EditorTools.TectonicsBatch.StartQueue(list);
+return list.Count + " batches queued, " + skipped + " already done; status " + PlanetGen.Tectonics.MeshSim.EditorTools.TectonicsBatch.Status;

@@ -580,12 +580,54 @@ namespace PlanetGen.Tectonics.MeshSim
     }
 
     /// <summary>
+    /// Erosion pre-pass: each vertex's total outflow under MeshErosionJob's flux formula, and the factor
+    /// (&lt;= 1) that scales it to at most 99% of the vertex's volume. Exactly 1 wherever the outflow fits, so
+    /// erosion is unchanged there (bit for bit). Binds only for small cells beside large, thinner neighbours.
+    /// </summary>
+    [BurstCompile]
+    public struct MeshErosionLimitJob : IJobParallelFor
+    {
+        public MeshParams M;
+        public float dt;
+        [ReadOnly] public NativeArray<int> V, O, vc;
+        [ReadOnly] public NativeArray<byte> alive;
+        [ReadOnly] public NativeArray<float3> pos;
+        [ReadOnly] public NativeArray<float> volume, area, thickness;
+        [WriteOnly] public NativeArray<float> erosionLimit;
+
+        public void Execute(int i)
+        {
+            if (alive[i] == 0) { erosionLimit[i] = 1f; return; }
+            float hi = math.max(thickness[i] - M.erosionBase, 0f);
+            if (hi <= 0f) { erosionLimit[i] = 1f; return; }   // only crust above the base can lose material
+            float Ai = area[i], L2 = M.L * M.L, outV = 0f;
+            int c0 = vc[i], c = c0, n = 0;
+            do
+            {
+                int j = V[MeshTopo.Next(c)];
+                float hj = math.max(thickness[j] - M.erosionBase, 0f);
+                if (hi > hj)
+                {
+                    float w = (Ai + area[j]) / (3f * math.max(math.lengthsq(pos[j] - pos[i]), L2));
+                    outV += M.erosionK * w * (hi - hj) * dt;
+                }
+                c = MeshTopo.Next(O[MeshTopo.Next(c)]);
+            } while (c != c0 && ++n < MeshTopo.MaxRing);
+            float avail = 0.99f * math.max(volume[i], 0f);
+            erosionLimit[i] = outV > avail ? avail / outV : 1f;
+        }
+    }
+
+    /// <summary>
     /// Erosion as conservative transport: crust thicker than erosionBase diffuses toward its neighbours.
     ///   flux i -> j = K w_ij (h_i - h_j) dt,  h = max(t - base, 0),  w_ij = (A_i + A_j) / (3 max(|e|^2, L^2))
     /// w is symmetric, so the fluxes cancel exactly (a regular mesh gives the continuum diffusivity K). Sediment
     /// arriving on oceanic crust (cf &lt; 0.5) can be partly recycled (erosionRecycle, ledgered); otherwise it stays as
     /// margin sediment and goes wherever that crust goes (much of it is later subducted and returned by arcs).
     /// Writes volumeTmp; MeshErosionApplyJob copies it back.
+    /// Each edge flux is scaled by its DONOR's erosionLimit (MeshErosionLimitJob), so no vertex can lose more than it
+    /// holds. Both ends of an edge use the same donor factor, so the fluxes still cancel exactly. (Before the limiter
+    /// the result was clamped at zero, which created unbooked volume: seed 2 at 5k, 1888 Myr, +2.6e5 km^3.)
     /// </summary>
     [BurstCompile]
     public struct MeshErosionJob : IJobParallelFor
@@ -595,7 +637,7 @@ namespace PlanetGen.Tectonics.MeshSim
         [ReadOnly] public NativeArray<int> V, O, vc;
         [ReadOnly] public NativeArray<byte> alive;
         [ReadOnly] public NativeArray<float3> pos;
-        [ReadOnly] public NativeArray<float> volume, felsic, area, thickness, cfrac;
+        [ReadOnly] public NativeArray<float> volume, felsic, area, thickness, cfrac, erosionLimit;
         [WriteOnly] public NativeArray<float> volumeTmp, felsicTmp, sinkErosion, sinkErosionFelsic, moveErosion;
 
         public void Execute(int i)
@@ -614,6 +656,7 @@ namespace PlanetGen.Tectonics.MeshSim
                 {
                     float w = (Ai + area[j]) / (3f * math.max(math.lengthsq(pos[j] - pos[i]), L2));
                     float f = M.erosionK * w * (hj - hi) * dt;
+                    f *= f > 0f ? erosionLimit[j] : erosionLimit[i];   // scaled by the donor's limit
                     dv += f;
                     if (f < 0f) outV -= f;
                     // sediment carries the composition of the side it comes from (upwind), so felsic is conserved too
@@ -702,6 +745,36 @@ namespace PlanetGen.Tectonics.MeshSim
         }
     }
 
+    /// <summary>Convection lifecycle helpers (Experimental, Phase 1 step 1). Every random draw comes from a
+    /// per-slot generator seeded by (planet seed, slot, generation, purpose), so a slot's history never depends on
+    /// other slots, batch size or thread scheduling.</summary>
+    public static class ConvLife
+    {
+        public const uint SaltInit = 0x1A2B3C4Du, SaltActive = 0x5E6F7081u, SaltSpawn = 0x92A3B4C5u;
+
+        public static Random SlotRng(uint seed, int slot, uint generation, uint salt)
+            => new Random(TMath.Hash(seed ^ TMath.Hash((uint)slot * 0x9E3779B9u ^ TMath.Hash(generation * 0x85EBCA6Bu ^ salt))) | 1u);
+
+        /// <summary>Myr, uniform in convLifeMyr x (1 +- convLifeVar).</summary>
+        public static float ActiveDuration(ref Random r, in MeshParams M)
+            => M.convLifeMyr * (1f + M.convLifeVar * (r.NextFloat() * 2f - 1f));
+
+        /// <summary>Smooth envelope: ramps up while Forming, 1 while Active, ramps down while Declining, 0 while
+        /// Dormant. Measured against the phase's own stored start and end, so live edits of the ramp time only affect
+        /// later phases.</summary>
+        public static float Amplitude(in Convection c, float t)
+        {
+            float u = math.saturate((t - c.phaseStart) / math.max(c.phaseEnd - c.phaseStart, 1e-3f));
+            switch (c.phase)
+            {
+                case ConvPhase.Forming: return math.smoothstep(0f, 1f, u);
+                case ConvPhase.Active: return 1f;
+                case ConvPhase.Declining: return 1f - math.smoothstep(0f, 1f, u);
+                default: return 0f;
+            }
+        }
+    }
+
     /// <summary>
     /// Once per step, single-threaded, O(V + cells):
     /// 1. LEDGER: reduces the per-vertex sources/sinks of this step into SphereMeshState.ledger (and zeroes them).
@@ -744,6 +817,7 @@ namespace PlanetGen.Tectonics.MeshSim
         public NativeArray<float3> sumCont, sumSub;
         public NativeArray<float> cellArea, contArea, cellArcW;
         public NativeArray<int> subCnt;
+        public NativeArray<double> diag;
 
         public void Execute()
         {
@@ -864,7 +938,25 @@ namespace PlanetGen.Tectonics.MeshSim
             ledger[MeshLedger.Magmatic] += deposited;
             ledger[MeshLedger.FelsicMagmatic] += deposited * M.magmaFelsic;
 
-            // ---- 3. convection feedback ----
+            // ---- 3. convection lifecycle (Experimental): advance phases, respawn dormant slots elsewhere ----
+            var prevTemp = new FixedList512Bytes<float>();
+            for (int k = 0; k < N && k < 127; k++) prevTemp.Add(conv[k].temp);
+            if (M.convLife) AdvanceLifecycle(N, step * dt, onset);
+            else
+            {
+                // lifecycle off (or switched off mid-run): every slot is an immortal, full-strength cell
+                for (int k = 0; k < N; k++)
+                {
+                    var c = conv[k];
+                    if (c.amplitude != 1f || c.phase != ConvPhase.Active)
+                    {
+                        c.amplitude = 1f; c.phase = ConvPhase.Active; c.phaseEnd = float.MaxValue;
+                        conv[k] = c;
+                    }
+                }
+            }
+
+            // ---- 4. convection feedback ----
             float oceanArea = math.max(P.oceanThick, 1e-3f);
             for (int k = 0; k < N; k++)
             {
@@ -877,35 +969,45 @@ namespace PlanetGen.Tectonics.MeshSim
 
                 c.feedback += dt * (P.insulationHeat * cov - cooling - P.subductionCool * subRate - c.feedback * P.feedbackRelax);
                 float n = TMath.Rand01((uint)k * 977u + step * 131u + P.seed) * 2f - 1f;
-                c.baseTemp = math.clamp(c.baseTemp * math.exp(-P.feedbackRelax * dt) + n * P.tempNoise * math.sqrt(dt), -1f, 1f);
-                c.temp = math.clamp(c.baseTemp + c.feedback, -1.5f, 1.5f);
+                // mean-reverting toward this lifetime's intrinsic strength (0 with the lifecycle off, as before)
+                c.baseTemp = math.clamp(c.strength + (c.baseTemp - c.strength) * math.exp(-P.feedbackRelax * dt) + n * P.tempNoise * math.sqrt(dt), -1f, 1f);
+                c.temp = math.clamp(c.baseTemp + c.feedback, -1.5f, 1.5f) * c.amplitude;
                 conv[k] = c;
             }
 
             // ---- convective vigour: the feedback decides WHICH cells are hot or cold; the planet's heat budget
             // decides how hard the mantle convects. Without this, balanced feedback lets every cell drift to zero
-            // and the planet stops (observed). temp = vigor * (raw - mean) / rms, with vigor declining as the planet
-            // cools. This is an explicit global rule about mantle energy, not about crust: it never adds material.
+            // and the planet stops (observed). temp = amplitude x vigor x (raw - mean) / rms, with vigor declining as
+            // the planet cools. Mean and rms are amplitude-weighted, so forming, declining and dormant cells count
+            // only as far as they exist. The rms divisor never drops below spreadFloor: when the cells' raw values
+            // converge, an unbounded 1 / rms amplifies the per-step noise into hot/cold flicker.
+            // This is an explicit global rule about mantle energy, not about crust: it never adds material.
             if (M.vigor > 0f && N > 1)
             {
-                float mean = 0f;
-                for (int k = 0; k < N; k++) mean += conv[k].baseTemp + conv[k].feedback;
-                mean /= N;
-                float var_ = 0f;
-                for (int k = 0; k < N; k++) { float x = conv[k].baseTemp + conv[k].feedback - mean; var_ += x * x; }
-                float rms = math.sqrt(var_ / N);
-                float scale = M.vigor / math.max(rms, 1e-3f);
-                for (int k = 0; k < N; k++)
+                float wSum = 0f, mean = 0f;
+                for (int k = 0; k < N; k++) { float a = conv[k].amplitude; wSum += a; mean += a * (conv[k].baseTemp + conv[k].feedback); }
+                if (wSum > 1e-6f)
                 {
-                    var c = conv[k];
-                    c.temp = math.clamp((c.baseTemp + c.feedback - mean) * scale, -1.5f, 1.5f);
-                    conv[k] = c;
+                    mean /= wSum;
+                    float var_ = 0f;
+                    for (int k = 0; k < N; k++) { float x = conv[k].baseTemp + conv[k].feedback - mean; var_ += conv[k].amplitude * x * x; }
+                    float rms = math.sqrt(var_ / wSum);
+                    float scale = M.vigor / math.max(rms, M.spreadFloor);
+                    for (int k = 0; k < N; k++)
+                    {
+                        var c = conv[k];
+                        c.temp = math.clamp((c.baseTemp + c.feedback - mean) * scale, -1.5f, 1.5f) * c.amplitude;
+                        conv[k] = c;
+                    }
                 }
             }
 
+            // ---- drift: hot cells toward the crust that insulates them, cold cells toward the slabs that feed
+            // them, at a rate scaled by the cell's amplitude ----
             for (int k = 0; k < N; k++)
             {
                 Convection c = conv[k];
+                if (c.amplitude <= 0f) continue;
 
                 float3 target = c.pos; bool has = false;
                 if (c.temp < 0f && subCnt[k] > 0) { target = sumSub[k]; has = true; }
@@ -914,15 +1016,17 @@ namespace PlanetGen.Tectonics.MeshSim
                 {
                     target = math.normalizesafe(target, c.pos);
                     float3 dir = target - c.pos * math.dot(target, c.pos);
-                    c.pos = math.normalize(c.pos + dir * (P.convDrift * dt));
+                    c.pos = math.normalize(c.pos + dir * (P.convDrift * dt * c.amplitude));
                 }
                 conv[k] = c;
             }
 
+            // ---- minimum separation between cells that exist (dormant slots neither push nor are pushed) ----
             for (int a = 0; a < N; a++)
             for (int b = a + 1; b < N; b++)
             {
                 Convection ca = conv[a], cb = conv[b];
+                if (ca.phase == ConvPhase.Dormant || cb.phase == ConvPhase.Dormant) continue;
                 float cs = math.clamp(math.dot(ca.pos, cb.pos), -1f, 1f);
                 float theta = math.acos(cs);
                 if (theta >= P.convMinSep) continue;
@@ -935,6 +1039,121 @@ namespace PlanetGen.Tectonics.MeshSim
                 cb.pos = math.normalize(cb.pos - d * push);
                 conv[a] = ca; conv[b] = cb;
             }
+
+            // ---- diagnostics (measurement only, never read back) ----
+            for (int k = 0; k < N; k++)
+            {
+                var c = conv[k];
+                if (c.amplitude <= 0f) continue;
+                float pt = k < 127 ? prevTemp[k] : c.temp;
+                diag[ConvDiag.JitterSum] += math.abs(c.temp - pt);
+                if ((pt >= ConvDiag.FlipBand && c.temp <= -ConvDiag.FlipBand) || (pt <= -ConvDiag.FlipBand && c.temp >= ConvDiag.FlipBand))
+                    diag[ConvDiag.Flips] += 1.0;
+                diag[ConvDiag.CellSteps] += 1.0;
+            }
+        }
+
+        /// <summary>Advances every slot through Forming -> Active -> Declining -> Dormant -> (respawn) Forming at
+        /// absolute time tNow, and sets its amplitude. Transitions depend only on absolute time and the slot's own
+        /// RNG, so they are independent of batch size.</summary>
+        void AdvanceLifecycle(int N, float tNow, float onset)
+        {
+            for (int k = 0; k < N; k++)
+            {
+                var c = conv[k];
+                if (c.phaseEnd == float.MaxValue)
+                {
+                    // immortal cell (lifecycle switched on mid-run): give it a staggered remaining lifetime and adopt
+                    // its current base temperature as its intrinsic strength
+                    var r = ConvLife.SlotRng(M.P.seed, k, c.generation, ConvLife.SaltInit);
+                    c.phase = ConvPhase.Active; c.phaseStart = tNow;
+                    c.phaseEnd = tNow + ConvLife.ActiveDuration(ref r, M) * r.NextFloat(0.05f, 1f);
+                    if (c.strength == 0f) c.strength = c.baseTemp;
+                }
+                for (int guard = 0; guard < 8 && tNow >= c.phaseEnd; guard++)
+                {
+                    float t0 = c.phaseEnd;
+                    switch (c.phase)
+                    {
+                        case ConvPhase.Forming:
+                        {
+                            var r = ConvLife.SlotRng(M.P.seed, k, c.generation, ConvLife.SaltActive);
+                            c.phase = ConvPhase.Active; c.phaseStart = t0; c.phaseEnd = t0 + ConvLife.ActiveDuration(ref r, M);
+                            break;
+                        }
+                        case ConvPhase.Active:
+                            c.phase = ConvPhase.Declining; c.phaseStart = t0; c.phaseEnd = t0 + M.convRampMyr;
+                            break;
+                        case ConvPhase.Declining:
+                            c.phase = ConvPhase.Dormant; c.phaseStart = t0; c.phaseEnd = t0 + M.convDormantMyr;
+                            break;
+                        default:
+                            Respawn(k, ref c, t0, onset);
+                            break;
+                    }
+                }
+                c.amplitude = ConvLife.Amplitude(c, tNow);
+                conv[k] = c;
+            }
+        }
+
+        /// <summary>A dormant slot is reborn elsewhere. Its magma and relamination reservoirs pass to the nearest
+        /// existing cell first (material stays in the ledger's in-transit total). New position: best of
+        /// convSpawnCandidates random directions, scored by angular distance to the existing cells; for a new
+        /// upwelling, optionally weighted by the crustal insulation around the candidate (convSpawnBias).</summary>
+        void Respawn(int k, ref Convection c, float t0, float onset)
+        {
+            int N = conv.Length;
+            int to = -1; float bestDot = -2f;
+            for (int q = 0; q < N; q++)
+            {
+                if (q == k || conv[q].phase == ConvPhase.Dormant) continue;
+                float d = math.dot(conv[q].pos, c.pos);
+                if (d > bestDot) { bestDot = d; to = q; }
+            }
+            if (to >= 0)
+            {
+                pool[to] = pool[to] + pool[k]; pool[k] = 0.0;
+                accretePool[to] = accretePool[to] + accretePool[k]; accretePool[k] = 0.0;
+            }
+
+            c.generation++;
+            var r = ConvLife.SlotRng(M.P.seed, k, c.generation, ConvLife.SaltSpawn);
+            float str = (r.NextBool() ? 1f : -1f) * r.NextFloat(0.3f, 1f);
+            float3 best = c.pos; float bestScore = -1f;
+            for (int n = 0; n < M.convSpawnCandidates; n++)
+            {
+                float3 cand = r.NextFloat3Direction();
+                float maxDot = -1f;
+                for (int q = 0; q < N; q++)
+                {
+                    if (q == k || conv[q].phase == ConvPhase.Dormant) continue;
+                    maxDot = math.max(maxDot, math.dot(cand, conv[q].pos));
+                }
+                float score = math.acos(math.clamp(maxDot, -1f, 1f));
+                if (str > 0f && M.convSpawnBias > 0f) score *= 1f + M.convSpawnBias * InsulationAround(cand, onset);
+                if (score > bestScore) { bestScore = score; best = cand; }
+            }
+            c.pos = best; c.strength = str; c.baseTemp = str; c.feedback = 0f; c.temp = 0f; c.amplitude = 0f;
+            c.phase = ConvPhase.Forming; c.phaseStart = t0; c.phaseEnd = t0 + M.convRampMyr;
+            diag[ConvDiag.Births] += 1.0;
+        }
+
+        /// <summary>Area-weighted insulation (same measure as the feedback) within half a cell radius of p. O(V); only
+        /// evaluated at respawns with convSpawnBias > 0.</summary>
+        float InsulationAround(float3 p, float onset)
+        {
+            var P = M.P;
+            float cosR = math.cos(0.5f * P.convRadius);
+            double A = 0, I = 0;
+            for (int i = 0; i < alive.Length; i++)
+            {
+                if (alive[i] == 0 || math.dot(pos[i], p) < cosR) continue;
+                float ins = math.saturate((TMath.CrustFrac(thickness[i], P) - onset) / (1f - onset))
+                          * math.min(thickness[i] / math.max(P.contThick, 1f), 3f);
+                A += area[i]; I += area[i] * ins;
+            }
+            return A > 0 ? (float)(I / A) : 0f;
         }
     }
 }
