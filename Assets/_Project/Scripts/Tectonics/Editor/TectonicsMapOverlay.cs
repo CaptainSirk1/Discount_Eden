@@ -25,10 +25,14 @@ namespace PlanetGen.Tectonics.MeshSim.EditorTools
             if (planet == null) { GUILayout.Label("No PlanetTectonicsMesh in the scene", EditorStyles.miniLabel); return; }
 
             int size = Mathf.Clamp(EditorPrefs.GetInt(SizePref, 1), 0, Widths.Length - 1);
-            using (new GUILayout.HorizontalScope())
+            int w = Widths[size], h = w / 2;
+            // Fixed widths throughout: the header must never resize with the time text (4-digit times made the
+            // overlay jitter), and must fit inside the map width at the smallest size.
+            const float timeW = 58f, sizeW = 66f, minW = 20f, gaps = 16f;
+            using (new GUILayout.HorizontalScope(GUILayout.Width(w)))
             {
                 EditorGUI.BeginChangeCheck();
-                var view = (MeshDebugView)EditorGUILayout.EnumPopup(planet.debugView, GUILayout.Width(110));
+                var view = (MeshDebugView)EditorGUILayout.EnumPopup(planet.debugView, GUILayout.Width(Mathf.Min(110f, w - timeW - sizeW - minW - gaps)));
                 if (EditorGUI.EndChangeCheck())
                 {
                     Undo.RecordObject(planet, "Tectonics debug view");
@@ -36,14 +40,13 @@ namespace PlanetGen.Tectonics.MeshSim.EditorTools
                     planet.MarkPreviewDirty();
                     EditorUtility.SetDirty(planet);
                 }
-                GUILayout.Label(planet.HasSimulation ? $"{planet.CurrentTimeMyr:F0} Myr" : "no simulation", EditorStyles.miniLabel);
+                GUILayout.Label(planet.HasSimulation ? $"{planet.CurrentTimeMyr:F0} Myr" : "no sim", EditorStyles.miniLabel, GUILayout.Width(timeW));
                 GUILayout.FlexibleSpace();
-                int newSize = GUILayout.Toolbar(size, SizeLabels, EditorStyles.miniButton, GUILayout.Width(66));
-                if (newSize != size) EditorPrefs.SetInt(SizePref, size = newSize);
-                if (GUILayout.Button(new GUIContent("–", "Minimise"), EditorStyles.miniButton, GUILayout.Width(20))) collapsed = true;
+                int newSize = GUILayout.Toolbar(size, SizeLabels, EditorStyles.miniButton, GUILayout.Width(sizeW));
+                if (newSize != size) { EditorPrefs.SetInt(SizePref, size = newSize); w = Widths[size]; h = w / 2; }
+                if (GUILayout.Button(new GUIContent("–", "Minimise"), EditorStyles.miniButton, GUILayout.Width(minW))) collapsed = true;
             }
 
-            int w = Widths[size], h = w / 2;
             Rect r = GUILayoutUtility.GetRect(w, h, GUILayout.Width(w), GUILayout.Height(h));
             if (!planet.HasSimulation) { EditorGUI.DrawRect(r, new Color(0.1f, 0.1f, 0.12f)); return; }
             if (!planet.showPreviewMesh)

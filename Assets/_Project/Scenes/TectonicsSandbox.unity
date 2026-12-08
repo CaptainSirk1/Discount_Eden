@@ -367,7 +367,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 8577b0b5db8f14d47b75e2bd2961c2fd, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::PlanetGen.Tectonics.MeshSim.PlanetTectonicsMesh
-  seed: 64352
+  seed: 5234532
   targetVertexCount: 20000
   capacityMultiplier: 2
   meshJitter: 0.15

@@ -3,7 +3,7 @@ root = r'c:\Game_Dev\Discount_Eden\TectonicsRuns'
 M = ['continentalAreaFrac', 'felsicAreaFrac', 'continentCount', 'fragmentCount', 'largestShare', 'aggregation',
      'contThicknessKm', 'oceanThicknessKm', 'contElevationKm', 'oceanElevationKm', 'elevationSdKm', 'contAgeMyr',
      'oceanAgeMyr', 'contSpeed', 'meanOrogeny', 'meanArc', 'meanShear', 'meanExtension', 'meanHotspot', 'meanDamage']
-S = ['recurrence', 'corr@250']
+S = ['recurrence', 'lagCorr_250']
 OUTPUT_ONLY = {'meanOrogeny', 'meanArc', 'meanShear', 'meanExtension', 'meanHotspot'}
 
 def load(d):

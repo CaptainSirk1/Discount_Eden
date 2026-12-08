@@ -1,0 +1,3 @@
+seed,samples,meanCoverage,everCovered,turnover,recurrence,meanAggregation,maxAggregation,meanContinents,meanFragments,lagCorr_100,lagCorr_250,lagCorr_500,wallSeconds,myrPerSecond,steps,dtMyr
+1,21,0.28823,0.83789,2.9071,-0.18365,0.55188,0.61748,1.7619,3.8095,0.7247,0.23459,-0.25042,40.96,36.662,824,1.8224
+2,21,0.25818,0.82227,3.1848,0.17689,0.56565,0.71104,2.9048,5.0952,0.61751,0.26098,-0.058621,40.111,37.438,824,1.8224

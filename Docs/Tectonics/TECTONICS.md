@@ -63,11 +63,53 @@ Status labels follow CLAUDE.md: **Confirmed**, **Decided**, **Experimental**, **
   - (b) plume-head damage nucleation stays a fallback.
   Re-check after step 1, since the lifecycle changes where heat accumulates. Metrics: fragment count rises while the
   largest region's share barely falls.
+- ⬜ **Late-run continents "harden"** (user observation, 2026-11-28): the scene seed (64352, 20k) looks right at
+  ~300–700 Myr and too rigid afterwards. Captures in `TectonicsRuns/20261128_visual_seed64352/` (Elevation,
+  Thermal, Velocity, Stress maps at 150–3000 Myr, plus `diag.csv`).
+  - What changes is **shape, not motion**. Continental speed holds at 0.0021–0.0028 rad/Myr through 3000 Myr.
+    Before ~1000 Myr: ragged coasts, broad shelves of intermediate-thickness crust, interior rift seams, stress
+    inside continents. From ~1700 Myr: smooth rounded blobs with clean edges, little shelf, near-zero interior
+    stress. Continental damage falls from 0.19 to 0.08 and the fractured fraction from 0.11 to 0.03.
+  - **Planetary cooling rejected as the main cause** (one seed): `maxGlobalThermalAgeMyr` 400 instead of 1000
+    (`..._maxThermal400/`) keeps young crust at 3000 Myr as weak as at 700 Myr. It only changes strength, because the
+    heat fraction `exp(-t/τ)` driving vigour and magmatism doesn't depend on the max. Late continents still
+    look the same.
+  - Remaining candidates (untested): (1) the early look is the differentiation transient of the uniform initial
+    crust. Intermediate crust is sorted into thick continent and thin ocean, and nothing regenerates it at that
+    rate. (2) The crust's own age: continental interiors approach full thermal strength regardless of G. Both point
+    to the step 2 breakup mechanism (inherited weakness, heat beneath continents), not to cooling settings.
+  - **Thickness check (2026-11-28, `TectonicsRuns/20261128_thickness_seed64352/`):** area-weighted thickness
+    histogram every 100 Myr, same seed. **Candidate (1) confirmed.** Intermediate crust (12–28 km) covers 100% at
+    t = 0, 28% at 300 Myr, 13% at 700, 6% at 1300 and 2–6% from 1700 on. The distribution becomes bimodal (ocean
+    2.5–7.5 km, continent 35–40 km). Until ~1300 Myr the intermediate crust's mean age equals the run time: it is
+    leftover initial crust. Afterwards it is ~500–650 Myr old, i.e. regenerated, but only at a few % of the area.
+    Candidate (2) also contributes: thick-crust stiffness 0.63 → 0.82 and damage 0.31 → 0.08 between 300 and
+    1700 Myr, as its mean age grows ~0.7 × run time.
+  - So the look the user likes at 300–700 Myr is the tail of the initial-crust transient, and the model has no
+    steady-state source that keeps ~10–30% intermediate crust (thinned margins, shelves, rifted fragments).
+    For scale, Earth's continental shelves and slopes are on the order of 10% of the surface. A step 2 target
+    candidate (Open): a steady-state intermediate-crust fraction, alongside breakup through the interior.
+    Possible sources to evaluate: margin thinning during rifting (`riftCrustThicknessKm`, extension), interior
+    breakup along inherited weakness, and slower healing of stretched continental crust.
+  - **Elevation relief (2026-12-07, seed 5234532, `TectonicsRuns/20261207_elevation_seed5234532/`):** elevation is
+    a pure function of thickness (and ocean age). Continental elevation sd 2.1 km at 300 Myr, 1.7 at 700, 1.3 at
+    1500, 0.8 at 3000. The relief is all long-wavelength (smooth domes), because the mesh spacing is ~170 km at 20k
+    and erosion diffuses crust thicker than 35 km sideways (~400 km per 100 Myr) instead of removing it.
+  - **User direction (2026-12-07):** the preview colours stay as they are (a rough representation). The continental
+    sim stays the coarsest layer. Erosion and sub-mesh relief are to be layered on top of it (likely in the
+    planet-texture shader / later LOD), not added to the continental sim. A steady-state intermediate-crust target
+    is therefore **not** adopted for now.
+  - **Planned layering (user, 2026-12-07; Open on details):** (1) while the sim plays: a cheap, crust-anchored
+    noise base layer driven by tectonic fields, moving and deforming with the continents, never popping;
+    (2) on pause or a "generate climate" action: a broad-strokes pass (main ridgelines, the largest rivers and
+    drainage basins), which depends on climate (ocean layout, precipitation); (3) real erosion in the LOD tree.
+    Very large basins may be stored in the planetary data.
 
 **Step 3: Basic and advanced generation settings**
 - 🔶 **Parameter audit** (user request, 2026-11-27): find advanced parameters with virtually no effect on the result
   and propose them for removal or hard-coding, without losing anything that shapes the look. Static pass done;
-  one-at-a-time sensitivity sweep paused after the reference batch (see "Parameter audit")
+  one-at-a-time sensitivity sweep done (2026-11-28) with removal proposals awaiting the user; 20k confirmation of
+  the low-effect candidates not yet run (see "Parameter audit")
 - ⬜ Basic controls → advanced parameter mapping (separate, testable)
 - ⬜ Decide how basic and advanced settings interact (sticky overrides vs "Custom")
 - ⬜ Calibrate each control so it moves its metric in one direction across seeds
@@ -426,7 +468,7 @@ from the 2026-11-25 baselines in `convectionPointCount` 8 (was 12) and `barrierS
 
 ---
 
-## Parameter audit (Open, started 2026-11-27)
+## Parameter audit (Open, started 2026-11-27; sweep done 2026-11-28)
 
 Goal (user): drop advanced parameters that have virtually no effect on the result, without losing anything that
 shapes the look. Nothing is removed until the user has seen the list (removing settings needs approval).
@@ -443,16 +485,36 @@ shapes the look. Nothing is removed until the user has seen the list (removing s
   test would wrongly rate them as useless. The two gains probably only set units and are the likeliest to be redundant.
 - `continentCoverage` and `continentNoiseScale` are used only when `uniformInitialCrust` is off (testing mode).
 
-**Sensitivity sweep (paused):** each parameter at ×0.5 and ×2 (fractions halfway to 0 and to 1; zero-default
+**Sensitivity sweep (done 2026-11-28):** each parameter at ×0.5 and ×2 (fractions halfway to 0 and to 1; zero-default
 parameters one "on" value), 2 seeds, ~5k vertices, 1500 Myr, against four 0.1% nudges of the reference as the
 chaos-noise floor. Effect = time-mean (≥ 500 Myr) of the snapshot metrics, including new output-field columns
-(`meanOrogeny` … `meanDamage`, `elevationSdKm`). 183 batches, ~90 s each (~4.5 h).
+(`meanOrogeny` … `meanDamage`, `elevationSdKm`). 183 batches, ~80 s each.
 - Files in `TectonicsRuns/_sweep/`: `reference_settings.json` (scene settings frozen 2026-11-27, so later scene
   edits do not move the reference), `param_sweep.cs.txt` (paste into the Unity MCP `execute_code` to start or
-  resume; batches with a complete report are skipped), `sweep_analyze.py` (ranks parameters by effect z-score).
-- Done so far: the reference batch only.
-- A 5k / 1500 Myr screen can miss slow effects: confirm the combined candidate list at 20k against the reference
-  before removing anything.
+  resume; batches with a complete report are skipped), `sweep_analyze.py` (first ranking, all metrics),
+  `sweep_rank.py` (final ranking: dynamic vs output-field z, state-hash identity with the reference). Outputs in
+  `*_output.txt`.
+- All 183 batches complete; validator ok everywhere; |relResidual| ≤ 8.3e-8.
+- **How to read z:** noise sd comes from only 5 null batches, and each parameter's dynZ is the maximum over 15
+  metrics × 2 settings. So dynZ below ~3–4 is indistinguishable from chaos noise at this sample size.
+  `felsicAreaFrac` is ≈ 0.0003 at 1500 Myr, so its z and % are inflated and are not used for conclusions.
+
+**Results** (5k / 1500 Myr screen; proposals only, nothing removed):
+
+| class | parameters | evidence | proposal (needs approval) |
+|---|---|---|---|
+| A. No effect at all | `extensionStiffness`, `plateCoupling` | state hashes bit-identical to the reference at both values. Used only when the strength solve is off (`springOn` false: `MeshTectonicJobs.cs` couple/extension fallback) | decide whether the strength-solve-off fallback mode stays. If it goes, these two and its branch go with it; if it stays, move them under that mode |
+| A. No effect at all | `convectionSpreadFloor` | bit-identical. The floor binds only when the cells' temperature spread collapses, which the lifecycle's intrinsic strengths prevent | hard-code (0.05) as a safeguard |
+| B. Output-field only | `orogenyGain`, `orogenyDecayMyr`, `overridingThickening`, `arcGain`, `arcDecayMyr`, `plumeThreshold`, `plumeRadius` | dynamics bit-identical; output fields change strongly (outZ 9–68) | keep for now: they shape debug views and planned export fields. Revisit the two gains (pure scale) with the export units |
+| C. Within noise (dynZ ≤ 3) | `gravitySpreading`, `temperatureNoise`, `faultMemoryMyr`, `magmaReleaseMyr`, `gravityLockMarginKm`, `strengthSolveIterations`, `felsicBuoyantColumnKm`, `damageNucleation` | no detectable effect at ×0.5 / ×2 | candidates for hard-coding, after the 20k confirmation |
+| C′. Borderline (dynZ 3–4) | `delaminationRatePerMyr`, `insulationOnset`, `insulationHeat`, `compressiveStressWeight`, `felsicSubductionFraction`, `barrierAgeFactor` | weak, possibly real effects (`insulationOnset` outZ 7: hotspot field) | include in the 20k confirmation; decide per parameter |
+| D. Numerical knobs with real effect | `meshJitter`, `maxStepFraction`, `compressionMergeLength`, `strengthSolveTolerance`, `constraintPasses`, `sliverAltitude` (hi only) | dynZ 6–18, mostly aggregation, fragment count, continental speed: results are not numerically converged in these at 5k | not removal candidates. Consider a separate "solver" group hidden from normal advanced settings; re-check sensitivity at 20k |
+
+Everything else (dynZ ≥ 4) shapes the result and stays.
+
+- A 5k / 1500 Myr screen can miss slow effects: confirm classes C and C′ at 20k against the reference before
+  removing anything. Hard-coding at the current value reproduces the reference by construction, so the useful
+  test is whether their *combined* range is visible: all C/C′ at ×0.5 together, and all at ×2, vs the reference.
 - Batch runner support: `TectonicsBatch.StartQueue` runs batches back to back with reloads locked between them.
 
 ## Flat map view (Experimental)

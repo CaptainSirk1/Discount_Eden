@@ -1,4 +1,4 @@
-# Handoff — 2026-11-27
+# Handoff — 2026-11-28
 
 Transient note for the next chat. Overwrite it at the next handoff. Durable decisions and results are in
 `CLAUDE.md` and `Docs/Tectonics/TECTONICS.md`; read those first. This note covers only in-flight state and what is
@@ -6,47 +6,35 @@ waiting on the user.
 
 ## State
 
-- Branch `main`. **Nothing is committed** since `342856d`. That includes all Phase 1 step 0 and step 1 work, the
-  batch runner, the map overlay, the metrics, `Docs/Tectonics/` and `CLAUDE.md`.
-- The step 1 convection lifecycle is done and verified at 5k and 20k (TECTONICS.md, "Lifecycle results"). One item
-  is left: a visual check in the preview and the map.
-- The user **accepted** the slower, more aggregated regime the lifecycle produces. Don't compensate the drive.
-  Speed is to come from faster playback, not model changes (TECTONICS.md step 4, "Fast playback and timestamp
-  selection").
-
-## In progress: parameter audit (step 3)
-
-- Goal (user): remove or hard-code advanced parameters with virtually no effect, without losing anything that
-  shapes the look.
-- The static pass is done; see TECTONICS.md "Parameter audit". No dead settings. There are 20 dead `TectonicParams`
-  fields (a safe cleanup, not yet done), and 8 parameters affect only output fields.
-- The sensitivity sweep is **paused** after the reference batch, because the user had no time for ~4.5 h of
-  batches. To resume, paste `TectonicsRuns/_sweep/param_sweep.cs.txt` into Unity MCP `execute_code`. Finished
-  batches are skipped.
-  - Offer the cheaper variant: `seedCount = 1`, ~2.3 h, noisier.
-  - Wait for the last batch, `*_sweep_plateRigidityPasses_on/report.md`, with a background Python loop: a
-    backgrounded bash `sleep` loop exited at once last time.
-  - Analyse with `python TectonicsRuns/_sweep/sweep_analyze.py`. It is untested on real sweep output, so check the
-    summary.csv column names for `recurrence` and `corr@250`.
-- Before proposing removals, confirm the combined candidate list at 20k against the reference. Removing settings
-  needs the user's approval.
+- Branch `main`. Last commit `4d6a93e` ("Convection decay implemented") includes all earlier work and
+  `TectonicsRuns/`. Uncommitted since then: TECTONICS.md updates, `sweep_analyze.py` fix (`lagCorr_250` column),
+  new `TectonicsRuns/_sweep/sweep_rank.py` and outputs, and new run folders (below). No code changes.
+- **Parameter audit sweep finished** (183 batches, all valid). Results and proposals: TECTONICS.md "Parameter
+  audit", classes A–D.
+- **Late-run hardening investigated** (TECTONICS.md step 2, "Late-run continents harden"): not planetary cooling.
+  The look the user likes at 300–700 Myr is the tail of the initial uniform-crust transient. Intermediate crust
+  (12–28 km) falls from 28% at 300 Myr to 2–6% after 1700 Myr, and nothing regenerates it. Runs:
+  `20261128_visual_seed64352`, `..._maxThermal400`, `20261128_thickness_seed64352`.
 
 ## Waiting on the user
 
-1. The geological output contract decisions (`GEOLOGICAL_OUTPUT.md`): live tuning, saved worlds, units.
-2. `TectonicsRuns/`: commit it or git-ignore it.
-3. Whether to isolate the old flicker trigger (8 cells or barrier 80). It's low priority now that the lifecycle
-   fixed the flicker.
-4. Whether to commit the current work as a checkpoint.
+1. Parameter audit proposals (TECTONICS.md table):
+   - A: keep or drop the strength-solve-off fallback mode, which is the only user of `extensionStiffness` and
+     `plateCoupling`; hard-code `convectionSpreadFloor`.
+   - C / C′: approve a 20k confirmation (all candidates at ×0.5 together, at ×2 together, vs reference; ~3 seeds,
+     4000 Myr, ~2 h). Then decide what to hard-code.
+   - D: whether to put numerical knobs in a separate "solver" group.
+2. Step 2: whether "steady-state intermediate-crust fraction" becomes a target alongside interior breakup.
+3. Still open from before: geological output contract decisions (`GEOLOGICAL_OUTPUT.md`); the old flicker trigger
+   (low priority).
 
 ## Notes
 
-- Uncommitted code changes from this session, all compiling in Unity:
-  - `TectonicsBatch.StartQueue` and `cfg.adjust` in the batch runner;
-  - output-field columns in `MeshSnapshot` (`meanOrogeny` … `meanDamage`, `elevationSdKm`).
-- The scene settings changed again (12 cells, barrier 80, drift 0.01, insulation 0.002, coherence 1.5, 60 solver
-  iterations, initial crust 19 km, orogeny decay 100). The sweep reference is frozen in
-  `TectonicsRuns/_sweep/reference_settings.json`.
+- Capturing maps and stats at checkpoints works without code changes: an `execute_code` snippet registers an
+  `EditorApplication.update` callback that pauses `PlanetTectonicsMesh` at set times, switches `debugView`, reads
+  `MapTexture` into PNGs, and logs `Diagnostics` / `ExportMesh` stats. See this session's runs for the output
+  layout.
+- PC sleep only pauses batches; results are unaffected (fixed steps), only `wallSeconds` inflates.
 - Unity MCP gotchas:
   - Use fully qualified names in `execute_code`.
   - After script edits, run `refresh_unity` (compile request, scope scripts), then `read_console`.
