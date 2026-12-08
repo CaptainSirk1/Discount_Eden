@@ -198,6 +198,19 @@ namespace PlanetGen.Tectonics.MeshSim
         public NativeArray<float> erosionLimit;
         /// <summary>Derived mechanical crust type 0..1 (MeshLimits.CrustType), kept in sync with thickness.</summary>
         public NativeArray<float> cfrac;
+        // ---- passive material-history channels (Docs/Surface/SURFACE_COMPOSITION.md §3.1) ----
+        // Carried with the crust by every operation that creates, moves or merges material, but never read by the
+        // mechanics, so they cannot change the trajectory (not part of StateHash). Consumed by the Surface system.
+        /// <summary>Material coordinate: unit vector fixed to the crust (its position when it formed), interpolated on
+        /// splits, kept by the receiver on merges. Noise indexed by it moves and deforms with the crust.</summary>
+        public NativeArray<float3> matCoord;
+        /// <summary>Provenance fractions of the column, summing to 1: x primary (initial crust, floor fill, rift
+        /// crust), y arc magmatic, z sedimentary / accreted (erosion deposition, relaminated slab material),
+        /// w plume (reserved: the model has no plume magmatism yet, always 0).</summary>
+        public NativeArray<float4> prov, provTmp;
+        /// <summary>Metamorphic grade: peak orogeny index the material has experienced (never decays; diluted by new
+        /// material, volume-weighted on merges).</summary>
+        public NativeArray<float> metaGrade, metaTmp;
         // vertex attributes
         public NativeArray<float3> pos, posTmp, vel, velNext, velTmp, spreadVel, driven, slab, compAxis, faultDir;
         public NativeArray<float> age, density, stiffness, orogeny, extension, arc, shear, hotspot, faultActivity;
@@ -252,6 +265,8 @@ namespace PlanetGen.Tectonics.MeshSim
             thickness = Alloc<float>(vCap); volumeTmp = Alloc<float>(vCap);
             felsic = Alloc<float>(vCap); felsicTmp = Alloc<float>(vCap); cfrac = Alloc<float>(vCap);
             erosionLimit = Alloc<float>(vCap);
+            matCoord = Alloc<float3>(vCap); prov = Alloc<float4>(vCap); provTmp = Alloc<float4>(vCap);
+            metaGrade = Alloc<float>(vCap); metaTmp = Alloc<float>(vCap);
 
             pos = Alloc<float3>(vCap); posTmp = Alloc<float3>(vCap); vel = Alloc<float3>(vCap);
             velNext = Alloc<float3>(vCap); velTmp = Alloc<float3>(vCap); spreadVel = Alloc<float3>(vCap);

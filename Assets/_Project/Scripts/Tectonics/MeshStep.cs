@@ -300,7 +300,7 @@ namespace PlanetGen.Tectonics.MeshSim
             damage = s.damage, flashSplit = s.flashSplit, flashCollapse = s.flashCollapse, magma = s.magma,
             achieved = s.achieved, arcW = s.arcW, sinkSub = s.sinkSub, srcFloor = s.srcFloor, sinkFelsic = s.sinkFelsic,
             sinkDelam = s.sinkDelam, sinkDelamFelsic = s.sinkDelamFelsic, accrete = s.accrete,
-            faultType = s.faultType, faultDir = s.faultDir
+            faultType = s.faultType, faultDir = s.faultDir, prov = s.prov, metaGrade = s.metaGrade
         };
 
         public static MeshErosionJob Erosion(SphereMeshState s, in MeshParams M, float dt) => new MeshErosionJob
@@ -308,7 +308,7 @@ namespace PlanetGen.Tectonics.MeshSim
             M = M, dt = dt, V = s.V, O = s.O, vc = s.vc, alive = s.alive, pos = s.pos,
             volume = s.volume, felsic = s.felsic, area = s.area, thickness = s.thickness, cfrac = s.cfrac, erosionLimit = s.erosionLimit,
             volumeTmp = s.volumeTmp, felsicTmp = s.felsicTmp, sinkErosion = s.sinkErosion, sinkErosionFelsic = s.sinkErosionFelsic,
-            moveErosion = s.moveErosion
+            moveErosion = s.moveErosion, prov = s.prov, provTmp = s.provTmp, metaGrade = s.metaGrade, metaTmp = s.metaTmp
         };
 
         public static MeshErosionLimitJob ErosionLimit(SphereMeshState s, in MeshParams M, float dt) => new MeshErosionLimitJob
@@ -318,7 +318,8 @@ namespace PlanetGen.Tectonics.MeshSim
         };
 
         public static MeshErosionApplyJob ErosionApply(SphereMeshState s, in MeshParams M) => new MeshErosionApplyJob
-        { M = M, cfrac = s.cfrac, alive = s.alive, volumeTmp = s.volumeTmp, felsicTmp = s.felsicTmp, area = s.area, volume = s.volume, felsic = s.felsic, thickness = s.thickness };
+        { M = M, cfrac = s.cfrac, alive = s.alive, volumeTmp = s.volumeTmp, felsicTmp = s.felsicTmp, area = s.area, volume = s.volume, felsic = s.felsic, thickness = s.thickness,
+          provTmp = s.provTmp, metaTmp = s.metaTmp, prov = s.prov, metaGrade = s.metaGrade };
 
         public static MeshRelaxJob Relax(SphereMeshState s, in MeshParams M) => new MeshRelaxJob
         { relax = M.relax, V = s.V, O = s.O, vc = s.vc, alive = s.alive, pos = s.pos, posTmp = s.posTmp };
@@ -334,7 +335,8 @@ namespace PlanetGen.Tectonics.MeshSim
             volume = s.volume, felsic = s.felsic, area = s.area, thickness = s.thickness, cfrac = s.cfrac, age = s.age, density = s.density, stiffness = s.stiffness,
             orogeny = s.orogeny, extension = s.extension, arc = s.arc, shear = s.shear, hotspot = s.hotspot,
             faultActivity = s.faultActivity, damage = s.damage, magma = s.magma, tension = s.tension,
-            flashSplit = s.flashSplit, flashCollapse = s.flashCollapse, stats = s.stats, ledger = s.ledger, convAccrete = s.convAccrete
+            flashSplit = s.flashSplit, flashCollapse = s.flashCollapse, stats = s.stats, ledger = s.ledger, convAccrete = s.convAccrete,
+            matCoord = s.matCoord, prov = s.prov, metaGrade = s.metaGrade
         };
 
         public static MeshSyncJob Sync(SphereMeshState s, in MeshParams M) => new MeshSyncJob
@@ -353,7 +355,7 @@ namespace PlanetGen.Tectonics.MeshSim
             sinkFelsic = s.sinkFelsic, sinkErosionFelsic = s.sinkErosionFelsic, sinkDelam = s.sinkDelam, sinkDelamFelsic = s.sinkDelamFelsic,
             accrete = s.accrete, ledger = s.ledger, pool = s.convPool, accretePool = s.convAccrete,
             sumCont = s.convSumCont, sumSub = s.convSumSub, cellArea = s.convArea, contArea = s.convContArea,
-            cellArcW = s.convArcW, subCnt = s.convSub, diag = s.convDiag
+            cellArcW = s.convArcW, subCnt = s.convSub, diag = s.convDiag, prov = s.prov, metaGrade = s.metaGrade
         };
 
         /// <summary>One full simulation step, chained after <paramref name="dep"/>. M must already carry this step's
@@ -464,6 +466,7 @@ namespace PlanetGen.Tectonics.MeshSim
                 }
                 float A = MeshGeom.DualArea(s.V, s.O, s.vc, s.pos, i);
                 s.area[i] = A; s.thickness[i] = t; s.volume[i] = t * A; s.felsic[i] = t * A * fel; s.age[i] = age;
+                s.matCoord[i] = s.pos[i]; s.prov[i] = new float4(1f, 0f, 0f, 0f); s.metaGrade[i] = 0f;   // passive
                 float cf = MeshLimits.CrustType(t, t * A, t * A * fel, M);
                 s.cfrac[i] = cf;
                 s.density[i] = MeshLimits.Density(cf, age);

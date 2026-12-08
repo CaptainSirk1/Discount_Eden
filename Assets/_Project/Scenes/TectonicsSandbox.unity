@@ -210,13 +210,13 @@ Transform:
   m_PrefabAsset: {fileID: 0}
   m_GameObject: {fileID: 463929815}
   serializedVersion: 2
-  m_LocalRotation: {x: 0.40821788, y: -0.23456968, z: 0.10938163, w: 0.8754261}
-  m_LocalPosition: {x: 0, y: 3, z: 0}
+  m_LocalRotation: {x: 0.052897777, y: -0.53523797, z: 0.26569757, w: 0.8000793}
+  m_LocalPosition: {x: -13.44, y: 3.75, z: -7.2}
   m_LocalScale: {x: 1, y: 1, z: 1}
   m_ConstrainProportionsScale: 0
   m_Children: []
   m_Father: {fileID: 0}
-  m_LocalEulerAnglesHint: {x: 50, y: -30, z: 0}
+  m_LocalEulerAnglesHint: {x: 21.658, y: 656.966, z: 23.361}
 --- !u!114 &463929818
 MonoBehaviour:
   m_ObjectHideFlags: 0
@@ -348,6 +348,7 @@ GameObject:
   m_Component:
   - component: {fileID: 1331540391}
   - component: {fileID: 1331540390}
+  - component: {fileID: 1331540392}
   m_Layer: 0
   m_Name: Planet
   m_TagString: Untagged
@@ -514,6 +515,52 @@ Transform:
   m_Children: []
   m_Father: {fileID: 0}
   m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
+--- !u!114 &1331540392
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 1331540389}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 630adca380ef85247b1f0e3fd830bb80, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: DiscountEden.Surface::PlanetGen.Surface.PlanetEnvironment
+  waterInventoryEarthOceans: 1
+  atmospherePreset: 2
+  surfacePressureBar: 1
+  atmosphere:
+    nitrogen: 96.39
+    carbonDioxide: 3
+    waterVapour: 0.5
+    oxygen: 0
+    methane: 0.1
+    sulfurDioxide: 0.01
+  _appliedPreset: 2
+  starFlux: 1
+  planetAlbedo: 0.3
+  initialSurfaceTemperatureC: 1500
+  overrideEquilibrium: 0
+  equilibriumSurfaceTemperatureC: 15
+  surfaceCoolingTimescaleMyr: 100
+  crust:
+    plagioclase: 43
+    alkaliFeldspar: 13
+    quartz: 13
+    pyroxeneAmphibole: 18
+    olivine: 3
+    micas: 6
+    ironTitaniumOxides: 3.5
+    sulfides: 0.5
+  showNaturalView: 1
+  sun: {fileID: 0}
+  naturalMaterial: {fileID: 0}
+  ambient: 0.06
+  emissionExposure: 1
+  viewMode: 0
+  rockContrast: 0.8
+  constraintIterations: 3
 --- !u!1660057539 &9223372036854775807
 SceneRoots:
   m_ObjectHideFlags: 0

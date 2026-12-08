@@ -1,0 +1,545 @@
+using PlanetGen.Tectonics.MeshSim;
+using Unity.Collections;
+using Unity.Jobs;
+using Unity.Mathematics;
+using UnityEngine;
+using UnityEngine.Rendering;
+
+namespace PlanetGen.Surface
+{
+    /// <summary>
+    /// Planetary composition and environment settings, and the realism ("Natural") view of the planet
+    /// (Docs/Surface/SURFACE_COMPOSITION.md). Sits next to <see cref="PlanetTectonicsMesh"/> and only reads it: the
+    /// coupling is one-way, so every setting here stays adjustable after a run without re-simulating tectonics.
+    /// The view redraws whenever the tectonic preview does (every played batch, and after any edit here).
+    /// </summary>
+    [ExecuteAlways]
+    [RequireComponent(typeof(PlanetTectonicsMesh))]
+    public class PlanetEnvironment : MonoBehaviour
+    {
+        // ---------------------------------------------------------------- settings
+        [Header("Water")]
+        [Tooltip("Total water inventory in all phases, in Earth oceans (1 = 1.335e9 km³ of liquid water). Distinct from " +
+                 "regional moisture, which a later climate system decides.")]
+        [Min(0f)] public float waterInventoryEarthOceans = 1f;
+
+        [Header("Atmosphere")]
+        [Tooltip("Fills composition and surface pressure. Editing either afterwards switches this to Custom.")]
+        public AtmospherePreset atmospherePreset = AtmospherePreset.EarlyEarth;
+        [Tooltip("Pressure of the dry (non-condensing) atmosphere at the surface, bar. Water vapour comes on top of it " +
+                 "(up to ~260 bar while one Earth ocean is steam). Broadens the greenhouse absorption.")]
+        [Min(0f)] public float surfacePressureBar = 1f;
+        [Tooltip("Composition of the dry atmosphere (relative amounts, normalised at use). Water vapour is derived from " +
+                 "the water inventory and the temperature.")]
+        public AtmosphereComposition atmosphere = AtmosphereComposition.EarlyEarth;
+        [SerializeField, HideInInspector] AtmospherePreset _appliedPreset = AtmospherePreset.EarlyEarth;
+
+        [Header("Star")]
+        [Tooltip("Stellar flux at the planet, Earth = 1 (1361 W/m²). The young Sun was ~0.75.")]
+        [Min(0f)] public float starFlux = 1f;
+        [Tooltip("Bond albedo of the planet as a whole (clouds, ice, surface). Stand-in until a climate system exists.")]
+        [Range(0f, 0.95f)] public float planetAlbedo = 0.3f;
+
+        [Header("Surface temperature")]
+        [Tooltip("Surface temperature at formation, °C (molten surface).")]
+        public float initialSurfaceTemperatureC = 1500f;
+        [Tooltip("Off: the equilibrium temperature follows from star, albedo and greenhouse (shown below). " +
+                 "On: use the value set here.")]
+        public bool overrideEquilibrium = false;
+        [Tooltip("Temperature the surface cools toward when overridden, °C.")]
+        public float equilibriumSurfaceTemperatureC = 15f;
+        [Tooltip("e-folding time of surface cooling at the Early Earth greenhouse, Myr. A stronger greenhouse slows the " +
+                 "cooling in proportion to its warming factor. 100 Myr: cooled (within ~1%) by ~500 Myr.")]
+        [Min(0.1f)] public float surfaceCoolingTimescaleMyr = 100f;
+        [Tooltip("The future ocean basins (below the sea level the whole water inventory would reach) cool this many times " +
+                 "slower than the highlands: the highlands solidify first as rafts while the basins stay molten, fade " +
+                 "through red to black, and then fill with water. 1.8: oceans complete by ~500 Myr. 1 = one curve.")]
+        [Range(1f, 5f)] public float basinCoolingFactor = 1.8f;
+
+        [Header("Weathering and carbon cycle")]
+        [Tooltip("Silicate weathering draws CO₂ down into carbonates while liquid water exists (faster when warm); volcanic " +
+                 "outgassing adds it back. Together they act as a thermostat. Off: CO₂ stays at its initial value.")]
+        public bool carbonCycle = true;
+        [Tooltip("Volcanic CO₂ outgassing relative to Earth today (calibrated so 0.0004 bar at 15 °C is a steady state).")]
+        [Range(0f, 20f)] public float outgassingRelative = 1f;
+        [Tooltip("Time for surface weathering to develop at 15 °C with liquid water, Myr (faster when warmer, none when " +
+                 "frozen or dry). Sets how quickly rock reddens (with O₂) and turns to clay.")]
+        [Min(1f)] public float weatheringTimescaleMyr = 150f;
+
+        [Header("Crust composition (bulk, primary minerals)")]
+        [Tooltip("Relative amounts of the primary mineral groups in the bulk crust (normalised at use). Not the visible " +
+                 "surface share. Secondary minerals emerge from the environment.")]
+        public CrustComposition crust = CrustComposition.EarthLike;
+
+        [Header("Natural view")]
+        [Tooltip("Draw the planet with the realism view instead of the tectonics debug colours. The flat map keeps the debug view.")]
+        public bool showNaturalView = true;
+        [Tooltip("Light that acts as the sun. Empty: the scene's sun (Lighting settings), else the first directional light.")]
+        public Light sun;
+        [Tooltip("Optional material for the view. Empty: an automatic one using PlanetGen/SurfaceNatural.")]
+        public Material naturalMaterial;
+        [Range(0f, 0.5f)] public float ambient = 0.06f;
+        [Tooltip("View only: multiplies thermal emission. 1 = physical brightness relative to sunlit rock, at which the " +
+                 "glow is gone by ~600 °C. The default 15 keeps the cooling magma basins visible (dark continental rafts " +
+                 "in red basins, ~60–125 Myr) the way a long camera exposure would; early magma stays orange either way.")]
+        [Range(0f, 50f)] public float emissionExposure = 15f;
+        [Tooltip("Natural: realistic reflected colour. Rock type: false colour of the rock classes (check the composition model).")]
+        public SurfaceViewMode viewMode = SurfaceViewMode.Natural;
+        [Tooltip("View only: 1 = physical mineral reflectance contrast, 0 = uniform grey. Does not change the composition data.")]
+        [Range(0f, 1f)] public float rockContrast = 0.8f;
+        [Tooltip("Iterations of the global composition constraint (planet bulk → slider targets).")]
+        [Range(0, 8)] public int constraintIterations = 3;
+        [Tooltip("Draw oceans (and sea ice). Off shows the rock beneath; the composition data is the same either way.")]
+        public bool showWater = true;
+        [Tooltip("View only: vertical exaggeration of the relief used for lighting (the mesh stays a sphere). Relief of a " +
+                 "few km is invisible at planetary scale without it. 0 = smooth sphere.")]
+        [Range(0f, 100f)] public float reliefExaggeration = 25f;
+        [Tooltip("View only: strength of the sun's reflection (glint) on open water. 1 = physical (2% Fresnel, calm sea).")]
+        [Range(0f, 5f)] public float waterGlint = 1f;
+
+        [Header("Natural view: sub-vertex detail")]
+        [Tooltip("View only: amplitude of the relief detail added between vertices, km (sd ≈ 0.3 × this). Shapes the " +
+                 "coastline across triangles and bump-maps the land. 0 = coastlines follow the mesh.")]
+        [Range(0f, 3f)] public float detailReliefKm = 0.6f;
+        [Tooltip("Largest wavelength of the detail, km. Each further octave halves it.")]
+        [Range(100f, 5000f)] public float detailWavelengthKm = 1500f;
+        [Tooltip("Number of detail octaves (finer ones fade out automatically when smaller than a pixel).")]
+        [Range(1, 10)] public int detailOctaves = 7;
+        [Tooltip("View only: strength of the reflectance texture on land (log-reflectance amplitude).")]
+        [Range(0f, 0.5f)] public float detailAlbedo = 0.15f;
+        [Tooltip("Cell size of the chilled magma skin, km: glowing cracks between dark plates while the surface " +
+                 "solidifies.")]
+        [Range(20f, 2000f)] public float magmaCrackCellKm = 300f;
+        [Tooltip("View only: strength of the magma detail (cracks and convection). 0 = uniform glow per vertex.")]
+        [Range(0f, 1f)] public float magmaDetail = 1f;
+        [Tooltip("How long the primordial crack pattern survives as dark glassy seams on crust that solidified from the " +
+                 "magma surface. It fades with weathering (so a dry or frozen planet keeps it longer), sediment cover " +
+                 "and metamorphism. 1: mostly gone by ~600–700 Myr on Early Earth. 0 = no seams.")]
+        [Range(0f, 5f)] public float crackPersistence = 1f;
+
+        // ---------------------------------------------------------------- diagnostics (last redraw)
+        /// <summary>Volume-weighted planet mean of the column composition before scaling (what the tectonics alone
+        /// implies) and after the global constraint, both as fractions. Order as <see cref="CrustComposition.Fractions"/>.</summary>
+        public Mix8 BulkUnscaled { get; private set; }
+        public Mix8 BulkAchieved { get; private set; }
+        public Mix8 BulkTarget { get; private set; }
+        /// <summary>Wall time of the last view update (all surface jobs plus mesh upload), ms.</summary>
+        public float LastUpdateMs { get; private set; }
+        /// <summary>Last redraw: sea level (km, same datum as the tectonic elevation), share of the surface under water
+        /// (by area), and the ocean volume in km³.</summary>
+        public float SeaLevelKm { get; private set; }
+        public float OceanAreaFraction { get; private set; }
+        public float OceanVolumeKm3 { get; private set; }
+
+        // ---------------------------------------------------------------- derived (read-only)
+        /// <summary>Settings in internal units (K, km³, bar), as the surface jobs consume them.</summary>
+        public SurfaceParams Params
+        {
+            get
+            {
+                var P = new SurfaceParams
+                {
+                    waterKm3 = waterInventoryEarthOceans * SurfaceParams.EarthOceanKm3,
+                    dryPressureBar = surfacePressureBar,
+                    starFlux = starFlux, albedo = planetAlbedo,
+                    initialTempK = initialSurfaceTemperatureC + SurfaceParams.CelsiusToKelvin,
+                    basinCoolingFactor = basinCoolingFactor,
+                    radiusKm = _planet != null ? _planet.physicalRadiusKm : 6371f
+                };
+                crust.Fractions(out P.crustA, out P.crustB);
+                atmosphere.Fractions(out P.atmA, out P.atmB);
+                float derived = SimpleClimate.EquilibriumK(P, out var eq);
+                P.equilibriumTempK = overrideEquilibrium ? equilibriumSurfaceTemperatureC + SurfaceParams.CelsiusToKelvin : derived;
+                float g = SimpleClimate.GreenhouseFactor(SimpleClimate.StateAt(P, P.equilibriumTempK).depth);
+                P.coolingTauMyr = surfaceCoolingTimescaleMyr * g / SimpleClimate.ReferenceFactor;
+                return P;
+            }
+        }
+
+        float NowMyr => _planet != null && _planet.HasSimulation ? _planet.CurrentTimeMyr : 0f;
+
+        /// <summary>Climate at time t from the cached history: settings with the CO₂ of that time, and the history rows
+        /// a = (T_highland K, T_basin K, p_CO₂ bar, H), b = (buried carbonate bar, liquid share, frozen, equilibrium K).</summary>
+        public SurfaceParams ClimateAt(float t, out float4 a, out float4 b)
+        {
+            var P = Params;
+            EnsureHistory(P, t);
+            a = ClimateHistoryJob.Sample(_histA, HistoryDtMyr, t);
+            b = ClimateHistoryJob.Sample(_histB, HistoryDtMyr, t);
+            float p0 = P.atmA.y * P.dryPressureBar;
+            return ClimateHistoryJob.WithCO2(P, a.z, math.max(P.dryPressureBar - p0, 0f));
+        }
+
+        /// <summary>Global climate state (basin temperature, vapour, pressure, liquid share) at the planet's current time.</summary>
+        public ClimateState CurrentClimate
+        {
+            get { var St = ClimateAt(NowMyr, out var a, out _); return SimpleClimate.StateAt(St, a.y); }
+        }
+
+        /// <summary>Greenhouse optical depth at the current equilibrium (dimensionless; Earth ≈ 0.82).</summary>
+        public float GreenhouseDepth { get { var St = ClimateAt(NowMyr, out _, out var b); return SimpleClimate.StateAt(St, b.w).depth; } }
+
+        /// <summary>Equilibrium surface temperature now (derived or overridden; changes as CO₂ is drawn down), °C.</summary>
+        public float EquilibriumTemperatureC { get { ClimateAt(NowMyr, out _, out var b); return b.w - SurfaceParams.CelsiusToKelvin; } }
+        /// <summary>Equilibrium surface temperature with the initial atmosphere, °C.</summary>
+        public float InitialEquilibriumTemperatureC => Params.equilibriumTempK - SurfaceParams.CelsiusToKelvin;
+        /// <summary>CO₂ partial pressure now, and the CO₂ buried as carbonate so far (bar).</summary>
+        public float CurrentCO2Bar { get { ClimateAt(NowMyr, out var a, out _); return a.z; } }
+        public float BuriedCarbonateBar { get { ClimateAt(NowMyr, out _, out var b); return b.x; } }
+        /// <summary>Radiative equilibrium without greenhouse, °C.</summary>
+        public float EffectiveTemperatureC => SimpleClimate.EffectiveTempK(starFlux, planetAlbedo) - SurfaceParams.CelsiusToKelvin;
+        /// <summary>Cooling e-folding time in use, Myr.</summary>
+        public float CoolingTimescaleMyr => Params.coolingTauMyr;
+
+        /// <summary>Global surface temperature at the planet's current time, °C.</summary>
+        public float CurrentSurfaceTemperatureC { get { ClimateAt(NowMyr, out var a, out _); return a.x - SurfaceParams.CelsiusToKelvin; } }
+
+        // ---------------------------------------------------------------- climate history cache
+        const float HistoryDtMyr = 2f;
+        NativeArray<float4> _histA, _histB;
+        float _histEndMyr; bool _histDirty = true;
+
+        /// <summary>Recomputes the climate history when a setting changed or the time runs past it (Burst, single job;
+        /// covers at least the planet's total run time).</summary>
+        void EnsureHistory(in SurfaceParams P, float t)
+        {
+            if (!_histDirty && _histA.IsCreated && t <= _histEndMyr) return;
+            float end = math.max(math.max(t, _planet != null ? _planet.totalTimeMyr : 0f), 100f);
+            int steps = (int)math.ceil(end / HistoryDtMyr) + 1;
+            if (!_histA.IsCreated || _histA.Length != steps)
+            {
+                DisposeHistory();
+                _histA = new NativeArray<float4>(steps, Allocator.Persistent);
+                _histB = new NativeArray<float4>(steps, Allocator.Persistent);
+            }
+            new ClimateHistoryJob
+            {
+                S = P, dtMyr = HistoryDtMyr, overrideEquilibrium = overrideEquilibrium ? 1 : 0,
+                coolingSettingMyr = surfaceCoolingTimescaleMyr, referenceFactor = SimpleClimate.ReferenceFactor,
+                weatheringTauMyr = weatheringTimescaleMyr, outgassingRelative = outgassingRelative,
+                carbonCycle = carbonCycle ? 1 : 0, a = _histA, b = _histB
+            }.Schedule().Complete();
+            _histEndMyr = (steps - 1) * HistoryDtMyr;
+            _histDirty = false;
+        }
+
+        void DisposeHistory()
+        {
+            if (_histA.IsCreated) _histA.Dispose();
+            if (_histB.IsCreated) _histB.Dispose();
+        }
+
+        // ---------------------------------------------------------------- state
+        PlanetTectonicsMesh _planet;
+        GameObject _go; MeshRenderer _renderer; Mesh _mesh; Material _autoMaterial;
+        NativeArray<float3> _verts, _normals; NativeArray<Color32> _colors; NativeArray<int> _tris;
+        // composition buffers (vCap): column and surface groups, volume weight, scaled surface minerals; scales(2), diag(4)
+        NativeArray<float4> _colA, _colB, _surA, _surB, _minA, _minB, _scales, _diag; NativeArray<float> _weight;
+        // surface state (authoritative per vertex, recomputed each redraw): temperature K (vCap); emission rgb + molten (vCap+1)
+        NativeArray<float> _tempK; NativeArray<float4> _emission;
+        // water: elevation km, vertex area km² (scratch), water depth km (vCap); sea-level result (4)
+        NativeArray<float> _elev, _area, _waterDepth, _sea; NativeArray<float2> _sorted;
+        NativeArray<float3> _normalAcc;   // vCap, scratch of the relief normals
+        NativeArray<float4> _secondary;   // vCap: secondary minerals at the surface (iron oxides, clays, carbonates, sulfates)
+        NativeArray<float4> _detail;      // vCap + 1: (material coordinate, elevation km), shader TEXCOORD2
+        // water state of the last redraw, for the shader (linear colours)
+        float _matSeaLevel = -1e6f, _matPhysRadiusKm = 6371f, _matPreviewRadius = 1f; bool _matFrozen;
+        float3 _matDeep, _matSky;
+        static readonly int SunDirId = Shader.PropertyToID("_SunDir"), AmbientId = Shader.PropertyToID("_Ambient"),
+                            ExposureId = Shader.PropertyToID("_EmissionExposure"),
+                            GlintId = Shader.PropertyToID("_Glint"),
+                            SeaLevelId = Shader.PropertyToID("_SeaLevel"), ShowWaterId = Shader.PropertyToID("_ShowWater"),
+                            FrozenId = Shader.PropertyToID("_Frozen"), WaterDeepId = Shader.PropertyToID("_WaterDeep"),
+                            SkyReflId = Shader.PropertyToID("_SkyRefl"), SeaIceId = Shader.PropertyToID("_SeaIce"),
+                            AbsorbId = Shader.PropertyToID("_Absorb"), DetailFreqId = Shader.PropertyToID("_DetailFreq"),
+                            DetailOctavesId = Shader.PropertyToID("_DetailOctaves"),
+                            DetailReliefId = Shader.PropertyToID("_DetailRelief"),
+                            DetailAlbedoId = Shader.PropertyToID("_DetailAlbedo"), BumpScaleId = Shader.PropertyToID("_BumpScale"),
+                            CrackFreqId = Shader.PropertyToID("_CrackFreq"), MagmaDetailId = Shader.PropertyToID("_MagmaDetail"),
+                            SeamId = Shader.PropertyToID("_Seams");
+
+        void OnEnable()
+        {
+            _planet = GetComponent<PlanetTectonicsMesh>();
+            _planet.PreviewUploaded -= OnPreviewUploaded;
+            _planet.PreviewUploaded += OnPreviewUploaded;
+            _planet.MarkPreviewDirty();
+        }
+
+        void OnDisable()
+        {
+            if (_planet != null)
+            {
+                _planet.PreviewUploaded -= OnPreviewUploaded;
+                _planet.hidePreviewRenderer = false;
+            }
+            DestroyView();
+            DisposeHistory(); _histDirty = true;
+            if (_autoMaterial != null) SafeDestroy(_autoMaterial);
+            _autoMaterial = null;
+        }
+
+        void OnValidate()
+        {
+            SyncAtmospherePreset();
+            _histDirty = true;
+            // every setting here is re-evaluated without re-simulating: just ask for a redraw
+            if (_planet != null) _planet.MarkPreviewDirty();
+        }
+
+        /// <summary>A newly chosen preset fills composition and pressure; a manual edit of those turns it into Custom.</summary>
+        void SyncAtmospherePreset()
+        {
+            if (atmospherePreset != _appliedPreset)
+            {
+                if (AtmosphereComposition.TryPreset(atmospherePreset, out var c, out float p)) { atmosphere = c; surfacePressureBar = p; }
+                _appliedPreset = atmospherePreset;
+            }
+            else if (AtmosphereComposition.TryPreset(atmospherePreset, out var c, out float p)
+                     && (!atmosphere.Approximately(c) || Mathf.Abs(surfacePressureBar - p) > 1e-4f * Mathf.Max(1f, p)))
+            {
+                atmospherePreset = _appliedPreset = AtmospherePreset.Custom;
+            }
+        }
+
+        // In edit mode Update only runs when something in the scene changes, so the show/hide decision is also made
+        // on every preview upload (each played batch, and after OnValidate marks the preview dirty).
+        void Update()
+        {
+            if (_planet == null) return;
+            if (!WantView(_planet)) HideView();
+            else if (_go != null) UpdateMaterial();
+        }
+
+        bool WantView(PlanetTectonicsMesh planet)
+            => showNaturalView && isActiveAndEnabled && planet.HasSimulation && planet.showPreviewMesh;
+
+        void HideView()
+        {
+            if (_planet != null) _planet.hidePreviewRenderer = false;
+            if (_go != null) DestroyView();
+        }
+
+        // ---------------------------------------------------------------- view
+        void OnPreviewUploaded(PlanetTectonicsMesh planet)
+        {
+            if (!WantView(planet)) { HideView(); return; }
+            if (!planet.TryGetSurfaceView(out var view)) return;
+            long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+            EnsureView(view.vCap, view.tCap);
+            int n = view.vCap;
+
+            var vj = new SurfaceViewVertexJob
+            {
+                vCap = n, radius = view.previewRadius, alive = view.alive, pos = view.pos,
+                verts = _verts, normals = _normals
+            }.Schedule(n + 1, 512);
+            var ij = new SurfaceViewIndexJob { deadVertex = n, V = view.V, triAlive = view.triAlive, tris = _tris }
+                .Schedule(view.tCap, 512);
+
+            // composition: column/surface per vertex → global constraint (single-threaded, deterministic) → colour
+            crust.Fractions(out float4 tA, out float4 tB);
+            var cj = new CompositionColumnJob
+            {
+                timeMyr = view.timeMyr, alive = view.alive, volume = view.volume, felsic = view.felsic, age = view.age,
+                prov = view.prov, colA = _colA, colB = _colB, surA = _surA, surB = _surB, weight = _weight
+            }.Schedule(n, 512);
+            var kj = new CompositionConstraintJob
+            {
+                targetA = tA, targetB = tB, iterations = constraintIterations,
+                colA = _colA, colB = _colB, weight = _weight, scales = _scales, diag = _diag
+            }.Schedule(cj);
+            // climate state now: global temperature, steam vs liquid water
+            var S = Params;
+            // water collects in the basins, so their temperature decides steam vs liquid
+            var St = ClimateAt(view.timeMyr, out var histNow, out var histNowB);
+            var climate = SimpleClimate.StateAt(St, histNow.y);
+            // oceans: elevation → sea level (single-threaded bisection, deterministic)
+            var ej = new SurfaceElevationJob
+            {
+                P = view.P, alive = view.alive, thickness = view.thickness, age = view.age, elev = _elev
+            }.Schedule(n, 512);
+            var sj = new SeaLevelJob
+            {
+                radiusKm = view.physicalRadiusKm, liquidKm3 = S.waterKm3 * climate.liquidFrac, inventoryKm3 = S.waterKm3,
+                alive = view.alive, triAlive = view.triAlive, V = view.V, pos = view.pos, elev = _elev,
+                area = _area, sorted = _sorted, result = _sea
+            }.Schedule(ej);
+            var nj = new SurfaceNormalsJob
+            {
+                exaggeration = reliefExaggeration, radiusKm = view.physicalRadiusKm, waterFlat = showWater ? 1 : 0,
+                alive = view.alive, triAlive = view.triAlive, V = view.V, pos = view.pos, elev = _elev, sea = _sea,
+                acc = _normalAcc, normals = _normals
+            }.Schedule(JobHandle.CombineDependencies(vj, sj));
+            var tj = new SurfaceThermalJob
+            {
+                vCap = n, highlandK = histNow.x, basinK = histNow.y, starFlux = starFlux, equilibriumK = histNowB.w,
+                alive = view.alive, age = view.age, arc = view.arc, elev = _elev, sea = _sea,
+                tempK = _tempK, emission = _emission
+            }.Schedule(n + 1, 512, sj);
+            SurfaceComposition.LogReflectances(out var rA, out var gA, out var bA, out var rB, out var gB, out var bB);
+            SurfaceWeathering.LogReflectances(out var sR, out var sG, out var sB);
+            var oj = new CompositionColourJob
+            {
+                vCap = n, mode = (int)viewMode, timeMyr = view.timeMyr, contrast = rockContrast,
+                persistK = 0.3f / Mathf.Max(crackPersistence, 0.01f),
+                lnRA = rA, lnGA = gA, lnBA = bA, lnRB = rB, lnGB = gB, lnBB = bB,
+                scales = _scales, alive = view.alive, volume = view.volume, felsic = view.felsic, age = view.age,
+                metaGrade = view.metaGrade, prov = view.prov, surA = _surA, surB = _surB,
+                emission = _emission,
+                history = _histA, historyDtMyr = HistoryDtMyr, nowH = histNow.w,
+                oxic = math.saturate(S.atmA.w / SurfaceWeathering.OxicO2), acid = math.saturate(S.atmB.y / SurfaceWeathering.AcidSO2),
+                carbonateShare = SurfaceWeathering.CarbonateShare(histNowB.x),
+                lnSecR = sR, lnSecG = sG, lnSecB = sB, orogeny = view.orogeny, secondary = _secondary,
+                elev = _elev, sea = _sea, waterDepth = _waterDepth,
+                minA = _minA, minB = _minB, colors = _colors
+            }.Schedule(n + 1, 512, JobHandle.CombineDependencies(kj, tj));
+            var dj = new SurfaceDetailJob
+            {
+                vCap = n, alive = view.alive, matCoord = view.matCoord, elev = _elev, detail = _detail
+            }.Schedule(n + 1, 512, ej);
+            // completed inside the handler: the tectonic buffers are only guaranteed stable until it returns
+            JobHandle.CombineDependencies(JobHandle.CombineDependencies(nj, ij, oj), dj).Complete();
+            _matFrozen = climate.frozen;
+            _matDeep = SurfaceWater.DeepColour(S.atmA.w, S.atmB.y, S.crustB.z);
+            _matSky = SurfaceWater.SkyColour(climate.pressureBar);
+            _matPhysRadiusKm = view.physicalRadiusKm;
+            _matPreviewRadius = view.previewRadius;
+            BulkUnscaled = new Mix8(_diag[0], _diag[1]);
+            BulkAchieved = new Mix8(_diag[2], _diag[3]);
+            BulkTarget = new Mix8(tA, tB);
+            bool wet = _sea[0] > -1e5f;
+            _matSeaLevel = _sea[0];
+            SeaLevelKm = wet ? _sea[0] : float.NaN;
+            OceanAreaFraction = _sea[1];
+            OceanVolumeKm3 = _sea[2];
+
+            const MeshUpdateFlags f = MeshUpdateFlags.DontRecalculateBounds | MeshUpdateFlags.DontValidateIndices;
+            _mesh.SetVertices(_verts, 0, _verts.Length, f);
+            _mesh.SetNormals(_normals, 0, _normals.Length, f);
+            _mesh.SetColors(_colors, 0, _colors.Length, f);
+            _mesh.SetUVs(1, _emission, 0, _emission.Length, f);
+            _mesh.SetUVs(2, _detail, 0, _detail.Length, f);
+            _mesh.SetIndices(_tris, MeshTopology.Triangles, 0, false);
+            _mesh.bounds = new Bounds(Vector3.zero, Vector3.one * (view.previewRadius * 2.2f));
+            planet.hidePreviewRenderer = true;
+            UpdateMaterial();
+            LastUpdateMs = (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000f / System.Diagnostics.Stopwatch.Frequency;
+        }
+
+        void EnsureView(int vCap, int tCap)
+        {
+            if (_go != null && _verts.IsCreated && _verts.Length == vCap + 1 && _tris.Length == tCap * 3) return;
+            DestroyView();
+            _verts = new NativeArray<float3>(vCap + 1, Allocator.Persistent);
+            _normals = new NativeArray<float3>(vCap + 1, Allocator.Persistent);
+            _colors = new NativeArray<Color32>(vCap + 1, Allocator.Persistent);
+            _tris = new NativeArray<int>(tCap * 3, Allocator.Persistent);
+            _colA = new NativeArray<float4>(vCap, Allocator.Persistent); _colB = new NativeArray<float4>(vCap, Allocator.Persistent);
+            _surA = new NativeArray<float4>(vCap, Allocator.Persistent); _surB = new NativeArray<float4>(vCap, Allocator.Persistent);
+            _minA = new NativeArray<float4>(vCap, Allocator.Persistent); _minB = new NativeArray<float4>(vCap, Allocator.Persistent);
+            _weight = new NativeArray<float>(vCap, Allocator.Persistent);
+            _scales = new NativeArray<float4>(2, Allocator.Persistent);
+            _diag = new NativeArray<float4>(4, Allocator.Persistent);
+            _tempK = new NativeArray<float>(vCap, Allocator.Persistent);
+            _emission = new NativeArray<float4>(vCap + 1, Allocator.Persistent);
+            _elev = new NativeArray<float>(vCap, Allocator.Persistent);
+            _area = new NativeArray<float>(vCap, Allocator.Persistent);
+            _waterDepth = new NativeArray<float>(vCap, Allocator.Persistent);
+            _sea = new NativeArray<float>(7, Allocator.Persistent);
+            _sorted = new NativeArray<float2>(vCap, Allocator.Persistent);
+            _normalAcc = new NativeArray<float3>(vCap, Allocator.Persistent);
+            _secondary = new NativeArray<float4>(vCap, Allocator.Persistent);
+            _detail = new NativeArray<float4>(vCap + 1, Allocator.Persistent);
+
+            _mesh = new Mesh { name = "Surface Natural View", indexFormat = IndexFormat.UInt32, hideFlags = HideFlags.HideAndDontSave };
+            _mesh.MarkDynamic();
+            _go = new GameObject("Surface Natural View") { hideFlags = HideFlags.HideAndDontSave, layer = gameObject.layer };
+            _go.transform.SetParent(transform, false);
+            _go.AddComponent<MeshFilter>().sharedMesh = _mesh;
+            _renderer = _go.AddComponent<MeshRenderer>();
+            _renderer.shadowCastingMode = ShadowCastingMode.Off;
+            _renderer.receiveShadows = false;
+            _renderer.sharedMaterial = GetMaterial();
+        }
+
+        void DestroyView()
+        {
+            SafeDestroy(_go); _go = null; _renderer = null;
+            SafeDestroy(_mesh); _mesh = null;
+            if (_verts.IsCreated) _verts.Dispose();
+            if (_normals.IsCreated) _normals.Dispose();
+            if (_colors.IsCreated) _colors.Dispose();
+            if (_tris.IsCreated) _tris.Dispose();
+            if (_colA.IsCreated) _colA.Dispose(); if (_colB.IsCreated) _colB.Dispose();
+            if (_surA.IsCreated) _surA.Dispose(); if (_surB.IsCreated) _surB.Dispose();
+            if (_minA.IsCreated) _minA.Dispose(); if (_minB.IsCreated) _minB.Dispose();
+            if (_weight.IsCreated) _weight.Dispose();
+            if (_scales.IsCreated) _scales.Dispose(); if (_diag.IsCreated) _diag.Dispose();
+            if (_tempK.IsCreated) _tempK.Dispose(); if (_emission.IsCreated) _emission.Dispose();
+            if (_elev.IsCreated) _elev.Dispose(); if (_area.IsCreated) _area.Dispose();
+            if (_waterDepth.IsCreated) _waterDepth.Dispose(); if (_sea.IsCreated) _sea.Dispose();
+            if (_sorted.IsCreated) _sorted.Dispose(); if (_normalAcc.IsCreated) _normalAcc.Dispose();
+            if (_secondary.IsCreated) _secondary.Dispose();
+            if (_detail.IsCreated) _detail.Dispose();
+        }
+
+        Material GetMaterial()
+        {
+            if (naturalMaterial != null) return naturalMaterial;
+            if (_autoMaterial == null)
+            {
+                var sh = Shader.Find("PlanetGen/SurfaceNatural");
+                _autoMaterial = new Material(sh != null ? sh : Shader.Find("Hidden/InternalErrorShader")) { hideFlags = HideFlags.HideAndDontSave };
+            }
+            return _autoMaterial;
+        }
+
+        void UpdateMaterial()
+        {
+            var mat = GetMaterial();
+            if (_renderer != null && _renderer.sharedMaterial != mat) _renderer.sharedMaterial = mat;
+            var L = ResolveSun();
+            Vector3 toSun = L != null ? -L.transform.forward : new Vector3(0.5f, 0.6f, -0.6f).normalized;
+            mat.SetVector(SunDirId, toSun);
+            mat.SetFloat(AmbientId, ambient);
+            mat.SetFloat(ExposureId, viewMode == SurfaceViewMode.Natural ? emissionExposure : 0f);
+            mat.SetFloat(GlintId, waterGlint);
+
+            bool natural = viewMode == SurfaceViewMode.Natural;
+            mat.SetFloat(SeaLevelId, _matSeaLevel);
+            mat.SetFloat(ShowWaterId, natural && showWater && _matSeaLevel > -1e5f ? 1f : 0f);
+            mat.SetFloat(FrozenId, _matFrozen ? 1f : 0f);
+            mat.SetVector(WaterDeepId, new Vector4(_matDeep.x, _matDeep.y, _matDeep.z, 0f));
+            float3 sky = SurfaceWater.SkyFresnel * _matSky;
+            mat.SetVector(SkyReflId, new Vector4(sky.x, sky.y, sky.z, 0f));
+            mat.SetVector(SeaIceId, new Vector4(SurfaceWater.SeaIce.x, SurfaceWater.SeaIce.y, SurfaceWater.SeaIce.z, 0f));
+            var k = SurfaceWater.AbsorptionPerM;
+            mat.SetVector(AbsorbId, new Vector4(k.x, k.y, k.z, 0f));
+            mat.SetFloat(DetailFreqId, _matPhysRadiusKm / Mathf.Max(detailWavelengthKm, 1f));
+            mat.SetFloat(DetailOctavesId, detailOctaves);
+            mat.SetFloat(DetailReliefId, detailReliefKm);
+            mat.SetFloat(DetailAlbedoId, natural ? detailAlbedo : 0f);
+            // km of elevation → world units of the exaggerated relief (same scaling as SurfaceNormalsJob)
+            mat.SetFloat(BumpScaleId, _matPreviewRadius * reliefExaggeration / Mathf.Max(_matPhysRadiusKm, 1e-3f));
+            mat.SetFloat(CrackFreqId, _matPhysRadiusKm / Mathf.Max(magmaCrackCellKm, 1f));
+            mat.SetFloat(MagmaDetailId, magmaDetail);
+            mat.SetFloat(SeamId, natural && crackPersistence > 0f ? 1f : 0f);
+        }
+
+        Light ResolveSun()
+        {
+            if (sun != null) return sun;
+            if (RenderSettings.sun != null) return RenderSettings.sun;
+            foreach (var l in FindObjectsByType<Light>())
+                if (l.type == LightType.Directional && l.isActiveAndEnabled) return l;
+            return null;
+        }
+
+        static void SafeDestroy(Object o)
+        {
+            if (o == null) return;
+            if (Application.isPlaying) Destroy(o); else DestroyImmediate(o);
+        }
+    }
+}

@@ -384,6 +384,37 @@ namespace PlanetGen.Tectonics.MeshSim
         /// <summary>Redraw the preview (and map) on the next tick, e.g. after changing debugView from code.</summary>
         public void MarkPreviewDirty() => _previewDirty = true;
 
+        // ---- consumer API for downstream systems (Surface). Experimental contract, see SURFACE_COMPOSITION.md ----
+        /// <summary>Raised on the main thread after the preview mesh was refreshed from the simulation state (every
+        /// played batch, and after edits that mark the preview dirty). Inside the handler no tectonic jobs are in
+        /// flight, so <see cref="TryGetSurfaceView"/> is valid and its arrays may be read, also by jobs completed
+        /// before the handler returns.</summary>
+        public event Action<PlanetTectonicsMesh> PreviewUploaded;
+
+        /// <summary>When true, the preview mesh is still computed (the flat map keeps working) but not drawn, so another
+        /// view can draw the planet instead. Runtime only, not serialised.</summary>
+        [NonSerialized] public bool hidePreviewRenderer;
+
+        /// <summary>Read-only view of the current simulation state. Valid only while no tectonic jobs are in flight
+        /// (inside <see cref="PreviewUploaded"/>). Never write to its arrays.</summary>
+        public bool TryGetSurfaceView(out TectonicSurfaceView view)
+        {
+            view = default;
+            if (!HasSimulation || _jobsInFlight) return false;
+            var s = _run.State;
+            view = new TectonicSurfaceView
+            {
+                vCap = s.VCap, tCap = s.TCap, timeMyr = CurrentTimeMyr, physicalRadiusKm = physicalRadiusKm,
+                previewRadius = previewRadius, P = _run.CurrentParams.P,
+                V = s.V, triAlive = s.triAlive, alive = s.alive, pos = s.pos,
+                thickness = s.thickness, volume = s.volume, felsic = s.felsic, age = s.age,
+                orogeny = s.orogeny, arc = s.arc, extension = s.extension, hotspot = s.hotspot,
+                faultActivity = s.faultActivity, damage = s.damage,
+                matCoord = s.matCoord, prov = s.prov, metaGrade = s.metaGrade
+            };
+            return true;
+        }
+
         /// <summary>Asks for the flat map to be kept up to date (call every repaint while it is shown).</summary>
         public void RequestMap()
         {
@@ -735,6 +766,7 @@ namespace PlanetGen.Tectonics.MeshSim
                     if (MapWanted && HasSimulation) UpdateMap();
                 }
             }
+            if (uploaded && HasSimulation) PreviewUploaded?.Invoke(this);
 
             if (HasSimulation)
             {
@@ -790,7 +822,8 @@ namespace PlanetGen.Tectonics.MeshSim
                 shear = s.shear[i], hotspot = s.hotspot[i], crowding = 1f,
                 elevationKm = TMath.ElevationKm(t, s.age[i], _run.CurrentParams.P),
                 felsic = s.volume[i] > 0f ? s.felsic[i] / s.volume[i] : 0f,
-                damage = s.damage[i]
+                damage = s.damage[i],
+                materialCoord = s.matCoord[i], provenance = s.prov[i], metamorphicGrade = s.metaGrade[i]
             };
         }
 
@@ -856,6 +889,7 @@ namespace PlanetGen.Tectonics.MeshSim
                 _mesh.bounds = new Bounds(Vector3.zero, Vector3.one * (previewRadius * 2.2f));
                 _previewDirty = true;
             }
+            if (_previewRenderer.enabled == hidePreviewRenderer) _previewRenderer.enabled = !hidePreviewRenderer;
         }
 
         void BuildPreview(int vCap, int tCap)

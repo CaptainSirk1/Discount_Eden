@@ -1,0 +1,260 @@
+// Realism ("Natural") view of the planet surface (Docs/Surface/SURFACE_COMPOSITION.md).
+// Per vertex (authoritative, CPU): rock reflectance (COLOR, sRGB), relief normal (NORMAL), thermal emission + molten
+//   fraction (TEXCOORD1), material coordinate + elevation km (TEXCOORD2).
+// Per pixel (cosmetic detail, §7.1), noise indexed by the interpolated material coordinate (SurfaceDetail.hlsl, the
+//   same definition as the C# SurfaceDetail):
+//   - relief detail (km) added to the interpolated elevation. The coastline is where it crosses the sea level, so it
+//     cuts across triangles instead of following them. Also bump-maps the land (surface-gradient method on
+//     screen-space derivatives; the macro relief stays in the vertex normal).
+//   - water per pixel: depth = sea level − detailed elevation. Floor seen through the water with two-way absorption,
+//     deep body colour, sky reflection, or sea ice. Sun glint (normalised Blinn-Phong, Schlick F0 = 0.02).
+//   - albedo texture on land: a small log-reflectance variation.
+//   - magma: while the surface solidifies (molten fraction below ~1) a chilled skin with glowing cracks (Worley cell
+//     borders); the vertex emission is redistributed, so the mean stays about the same. Molten surfaces get a mild
+//     convective brightness variation.
+// Lighting: Lambert on the normal × the sphere's own soft day/night term, plus ambient. Emission added on top
+// (also on the night side), then a hue-preserving soft clip.
+// Plain CG pass with no LightMode tag, so it renders in both the built-in pipeline and URP (like TectonicPreview).
+Shader "PlanetGen/SurfaceNatural"
+{
+    Properties
+    {
+        _SunDir ("Direction to sun (world)", Vector) = (0.5, 0.6, -0.6, 0)
+        _Ambient ("Ambient", Range(0, 0.5)) = 0.06
+        _EmissionExposure ("Emission exposure", Range(0, 50)) = 1
+        _Glint ("Water glint", Range(0, 5)) = 1
+        _Shininess ("Water shininess", Range(10, 2000)) = 300
+        // set by PlanetEnvironment on every redraw
+        [HideInInspector] _SeaLevel ("Sea level km", Float) = -1000000
+        [HideInInspector] _ShowWater ("Show water", Float) = 0
+        [HideInInspector] _Frozen ("Frozen", Float) = 0
+        [HideInInspector] _WaterDeep ("Deep water colour", Vector) = (0.006, 0.02, 0.06, 0)
+        [HideInInspector] _SkyRefl ("Sky reflection", Vector) = (0, 0, 0, 0)
+        [HideInInspector] _SeaIce ("Sea ice", Vector) = (0.55, 0.6, 0.66, 0)
+        [HideInInspector] _Absorb ("Absorption per m", Vector) = (0.35, 0.06, 0.02, 0)
+        [HideInInspector] _DetailFreq ("Detail frequency", Float) = 4
+        [HideInInspector] _DetailOctaves ("Detail octaves", Float) = 7
+        [HideInInspector] _DetailRelief ("Detail relief km", Float) = 0.6
+        [HideInInspector] _DetailAlbedo ("Detail albedo", Float) = 0.15
+        [HideInInspector] _BumpScale ("Bump scale", Float) = 0
+        [HideInInspector] _CrackFreq ("Crack frequency", Float) = 21
+        [HideInInspector] _MagmaDetail ("Magma detail", Float) = 1
+        [HideInInspector] _Seams ("Primordial seams", Float) = 1
+    }
+    SubShader
+    {
+        Tags { "RenderType" = "Opaque" "Queue" = "Geometry" }
+        Cull Back
+        ZWrite On
+
+        Pass
+        {
+            CGPROGRAM
+            #pragma vertex vert
+            #pragma fragment frag
+            #pragma target 4.5
+            #include "UnityCG.cginc"
+            #include "SurfaceDetail.hlsl"
+
+            float4 _SunDir;
+            float _Ambient, _EmissionExposure, _Glint, _Shininess;
+            // water (set per redraw from the climate state)
+            float _SeaLevel, _ShowWater, _Frozen;
+            float4 _WaterDeep, _SkyRefl, _SeaIce, _Absorb;   // linear; _Absorb: per metre
+            // detail
+            float _DetailFreq, _DetailOctaves, _DetailRelief, _DetailAlbedo, _BumpScale, _CrackFreq, _MagmaDetail, _Seams;
+
+            struct appdata
+            {
+                float4 vertex : POSITION; float3 normal : NORMAL; fixed4 color : COLOR;
+                float4 emission : TEXCOORD1; float4 detail : TEXCOORD2;
+            };
+            struct v2f
+            {
+                float4 pos : SV_POSITION;
+                half4 albedo : COLOR;          // rgb linear rock reflectance, a primordial crack persistence
+                float3 nrm : TEXCOORD0;        // relief normal (world)
+                float4 emission : TEXCOORD1;   // rgb relative emission, w molten fraction
+                float3 sph : TEXCOORD2;        // sphere normal (world)
+                float3 wpos : TEXCOORD3;
+                float4 detail : TEXCOORD4;     // material coordinate, elevation km
+            };
+
+            v2f vert (appdata v)
+            {
+                v2f o;
+                o.pos = UnityObjectToClipPos(v.vertex);
+                o.nrm = UnityObjectToWorldNormal(v.normal);
+                o.sph = UnityObjectToWorldNormal(normalize(v.vertex.xyz));
+                o.wpos = mul(unity_ObjectToWorld, v.vertex).xyz;
+                o.albedo = v.color;
+                #if !defined(UNITY_COLORSPACE_GAMMA)
+                o.albedo.rgb = GammaToLinearSpace(o.albedo.rgb);   // vertex colours are authored in sRGB
+                #endif
+                o.emission = v.emission;
+                o.detail = v.detail;
+                return o;
+            }
+
+            // Tone curve with logarithmic headroom: linear up to 0.6, then 0.6 → 1 over two decades (0.6 … ~90), so
+            // overexposed magma still dims visibly as it cools (1500 °C → 0.98, 1300 °C → 0.84 at exposure 15).
+            float3 ToneCurve(float3 x)
+            {
+                const float k = 0.6;
+                return x <= k ? x : k + (1 - k) * saturate(log(x / k) / log(150.0));
+            }
+
+            // Hue-preserving: compress by the brightest channel so the hue of incandescence is kept (it reddens as the
+            // surface cools); a per-channel share that grows with overexposure adds the yellow-white of the hottest
+            // magma (as an eye or camera sees it).
+            float3 SoftClip(float3 c)
+            {
+                float m = max(c.r, max(c.g, c.b));
+                if (m <= 0.6) return c;
+                float3 hue = c * (ToneCurve(m).x / m);
+                float3 chan = ToneCurve(c);
+                return lerp(hue, chan, 0.12 * saturate(log10(m) / 2.0));
+            }
+
+            // Primordial cracks: one Worley layer whose crack WIDTH follows the cooling. The crack distance is
+            // F2 − F1 + 0.12 × roughness (SurfaceDetail.CrackDistance); a pixel is in a crack of width w where the
+            // distance is below w (soft edge from 0.6 w). Mean crack area as a function of w, measured with the C# twin
+            // (20k samples), interpolated linearly: needed to conserve the mean emission per vertex.
+            static const float CrackW[12] = { 0.02, 0.04, 0.06, 0.08, 0.12, 0.16, 0.24, 0.32, 0.48, 0.64, 0.8, 1.0 };
+            static const float CrackA[12] = { 0.079, 0.123, 0.173, 0.225, 0.324, 0.416, 0.570, 0.693, 0.858, 0.945, 0.983, 0.997 };
+            static const float CrackWMin = 0.04, CrackWMax = 1.0;
+
+            float CrackAreaOf(float w)
+            {
+                if (w <= CrackW[0]) return CrackA[0] * w / CrackW[0];
+                [unroll] for (int k = 1; k < 12; k++)
+                    if (w <= CrackW[k]) return lerp(CrackA[k - 1], CrackA[k], (w - CrackW[k - 1]) / (CrackW[k] - CrackW[k - 1]));
+                return 1.0;
+            }
+
+            // Crack mask of width w at crack distance d, faded to its mean area when the crack is thinner than
+            // ~⅓ to ⅙ pixel (x = cells per pixel).
+            float CrackMask(float d, float w, float x)
+            {
+                float fade = saturate(2.0 - x / (3.0 * w));
+                float m = 1.0 - smoothstep(0.6 * w, w, d);
+                return lerp(CrackAreaOf(w), m, fade);
+            }
+
+            // Perturbs normal n by the screen-space gradient of height h (world units): surface-gradient method.
+            float3 BumpNormal(float3 n, float3 wpos, float h)
+            {
+                float3 dpdx = ddx(wpos), dpdy = ddy(wpos);
+                float dhx = ddx(h), dhy = ddy(h);
+                float3 r1 = cross(dpdy, n), r2 = cross(n, dpdx);
+                float det = dot(dpdx, r1);
+                float3 grad = sign(det) * (dhx * r1 + dhy * r2);
+                return normalize(abs(det) * n - grad);
+            }
+
+            half4 frag (v2f i) : SV_Target
+            {
+                float3 L = normalize(_SunDir.xyz);
+                float3 n = normalize(i.nrm);
+                float3 s = normalize(i.sph);
+                float day = saturate(dot(s, L) * 8 + 0.15);          // soft terminator of the sphere itself
+
+                // ---- detail noise on the material coordinate (pixel footprint in material space for antialiasing)
+                float3 mc = normalize(i.detail.xyz);
+                float fw = max(length(ddx(mc)), length(ddy(mc)));
+                int oct = (int)_DetailOctaves;
+                float relief = SD_Fbm(mc * _DetailFreq, oct, 0u, fw * _DetailFreq);
+                float hKm = i.detail.w + _DetailRelief * relief;
+
+                // ---- water per pixel (antialiased shoreline)
+                float dKm = _SeaLevel - hKm;
+                float wet = _ShowWater * saturate(0.5 + dKm / max(fwidth(dKm), 1e-5));
+
+                // ---- land: albedo texture and bump
+                float tex = SD_Fbm(mc * (_DetailFreq * 4.0), 3, 101u, fw * _DetailFreq * 4.0);
+                float3 rock = i.albedo.rgb * exp(_DetailAlbedo * 2.0 * tex);
+
+                // ---- primordial crack pattern (chilled magma skin): glowing while hot, dark glassy seams afterwards
+                float3 E = i.emission.rgb;
+                float molten = i.emission.w;
+                float primordial = i.albedo.a * _Seams;               // per-vertex persistence (colour alpha)
+                bool glowing = _MagmaDetail > 0.0 && max(E.r, max(E.g, E.b)) > 1e-5;
+                float3 crackPos = mc * _CrackFreq + 0.35 * float3(relief, tex, relief * tex);   // slight warp
+                float xCells = fw * _CrackFreq;                       // crack cells per pixel
+                // roughness: fbm at 4× the cell frequency (antialiased). Frays the crack edges, varies the glow along
+                // the cracks, and mottles the old crust.
+                float rough = 0.0, crackD = 1.0;
+                [branch] if (glowing || primordial > 0.004)
+                {
+                    rough = SD_Fbm(crackPos * 4.0, 4, 222u, xCells * 4.0);
+                    float2 F = SD_Worley(crackPos, 202u);
+                    crackD = F.y - F.x + 0.12 * rough;
+                }
+                // seams (after the glow): the final, narrow cracks as dark glass; plates mottled by the roughness
+                float seam = CrackMask(crackD, CrackWMin, xCells);
+                rock *= (1.0 - 0.85 * primordial * seam) * (1.0 - 0.3 * primordial * saturate(0.5 + rough));
+                float3 nl = BumpNormal(n, i.wpos, _BumpScale * _DetailRelief * relief);
+
+                float3 water;
+                if (_Frozen > 0.5) water = _SeaIce.rgb;
+                else
+                {
+                    float3 t2 = exp(-2.0 * _Absorb.rgb * (max(dKm, 0.0) * 1000.0));
+                    water = _WaterDeep.rgb * (1.0 - t2) + rock * t2 + _SkyRefl.rgb;
+                }
+                float3 albedo = lerp(rock, water, wet);
+                float3 nn = normalize(lerp(nl, s, wet));              // water is flat
+                float ndl = saturate(dot(nn, L)) * day;
+                float3 c = albedo * (ndl + _Ambient);
+
+                // ---- sun glint on open water (flat: sphere normal)
+                float glintW = wet * (1.0 - _Frozen);
+                if (glintW > 0.001)
+                {
+                    float3 V = normalize(_WorldSpaceCameraPos - i.wpos);
+                    float3 H = normalize(L + V);
+                    float ndh = saturate(dot(s, H));
+                    float vdh = saturate(dot(V, H));
+                    float fres = 0.02 + 0.98 * pow(1 - vdh, 5);
+                    float spec = (_Shininess + 8) / (8 * UNITY_PI) * pow(ndh, _Shininess) * fres * saturate(dot(s, L));
+                    c += glintW * _Glint * spec;
+                }
+
+                // ---- thermal emission with magma detail
+                [branch] if (glowing)
+                {
+                    // cooling progress: 0 fully molten → 1 at the solidus, advanced by a low-frequency nucleation field,
+                    // so the skin starts in patches (the vertex temperature already favours high crust) and spreads
+                    float nuc = SD_Fbm(mc * (_CrackFreq * 0.12), 3, 404u, fw * _CrackFreq * 0.12);
+                    // (the noise only acts once the surface has started to cool below the liquidus)
+                    float cool = 1.0 - molten;
+                    float prog = cool + 1.3 * nuc * saturate(cool * 4.0);
+                    // crack width narrows as the skin grows: plates nucleate at the cell centres as dark specks, grow,
+                    // and leave ever narrower glowing cracks (width 1 → 0.04 cell, quadratic in the progress)
+                    float s = saturate(prog);
+                    float w = CrackWMin + (CrackWMax - CrackWMin) * (1.0 - s) * (1.0 - s);
+                    float m = CrackMask(crackD, w, xCells);
+                    float A = CrackAreaOf(w);
+                    // plates: the chilled skin radiates to space and is several hundred K cooler than the melt
+                    // (lava-lake crusts), so its glow is orders of magnitude dimmer (Planck, 610 nm: 400 K cooler at
+                    // 1500 K → ~0.3%). Cracks expose the melt, unevenly (roughness). Mean ≈ 1 (vertex emission conserved)
+                    // down to a crack area of ⅓; narrower cracks are capped at 3× the vertex mean (the melt in a crack
+                    // is no hotter than before), so the planet's glow fades as the cracks close.
+                    float g = (0.003 + 0.997 * m * (1.0 + 0.5 * rough)) / max(0.003 + 0.997 * A, 1.0 / 3.0);
+                    float conv = 1.0 + 0.35 * SD_Fbm(mc * (_CrackFreq * 0.5), 3, 303u, fw * _CrackFreq * 0.5);
+                    E *= lerp(1.0, lerp(conv, g, saturate(prog * 3.0)), _MagmaDetail);
+                }
+                E *= 1.0 - wet * saturate(dKm / 0.1);                 // quenched under water
+                // film-like colour response for incandescence: channel ratios to the brightest raised to 1.8.
+                // Planck light of 950–1500 °C is orange in linear RGB (G/R 0.2–0.37) and looks peach after sRGB;
+                // eyes and film see cooling magma go from yellow-orange to deep red because the weaker channels are
+                // crushed. Brightness (the brightest channel) is unchanged.
+                float Em = max(E.r, max(E.g, E.b));
+                if (Em > 0.0) E = Em * pow(saturate(E / Em), 1.8);
+                c += E * _EmissionExposure;
+                return half4(SoftClip(c), 1);
+            }
+            ENDCG
+        }
+    }
+}

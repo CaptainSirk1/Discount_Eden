@@ -45,6 +45,10 @@ namespace PlanetGen.Tectonics.MeshSim
         public NativeArray<float> volume, felsic, area, thickness, cfrac, age, density, stiffness, orogeny, extension, arc, shear, hotspot, faultActivity, damage;
         public NativeArray<float> flashSplit, flashCollapse, stats, consumedVol, magma, tension;
         public NativeArray<double> ledger, convAccrete;
+        // passive material history (never read by the mechanics)
+        public NativeArray<float3> matCoord;
+        public NativeArray<float4> prov;
+        public NativeArray<float> metaGrade;
 
         int _splits, _collapses, _flips, _subducted, _capHits, _rifts;
 
@@ -413,6 +417,7 @@ namespace PlanetGen.Tectonics.MeshSim
                 vm = M.riftThick * am;
                 ledger[MeshLedger.RiftCrust] += vm;
                 felsic[m] = 0f;   // new mantle-derived crust is not differentiated
+                prov[m] = new float4(1f, 0f, 0f, 0f); metaGrade[m] = 0f;   // passive: fresh primary crust
                 _rifts++;
             }
             else
@@ -433,6 +438,12 @@ namespace PlanetGen.Tectonics.MeshSim
                 float4 gf = g * (fel4 / math.max(vol4, 1e-20f));
                 felsic[a] = fel4.x - gf.x; felsic[b] = fel4.y - gf.y; felsic[d] = fel4.z - gf.z; felsic[e] = fel4.w - gf.w;
                 felsic[m] = math.csum(gf);
+                // passive history: volume-weighted mix of the donors
+                float inv = vm > 1e-20f ? 1f / vm : 0f;
+                prov[m] = vm > 1e-20f ? (prov[a] * g.x + prov[b] * g.y + prov[d] * g.z + prov[e] * g.w) * inv
+                                      : math.lerp(prov[b], prov[d], u);
+                metaGrade[m] = vm > 1e-20f ? (metaGrade[a] * g.x + metaGrade[b] * g.y + metaGrade[d] * g.z + metaGrade[e] * g.w) * inv
+                                           : math.lerp(metaGrade[b], metaGrade[d], u);
             }
             volume[m] = vm;
             RefreshArea(m); RefreshArea(a); RefreshArea(b); RefreshArea(d); RefreshArea(e);
@@ -475,6 +486,13 @@ namespace PlanetGen.Tectonics.MeshSim
             flashSplit[m] = 1f;
             magma[m] = 0f;
             tension[m] = math.lerp(tension[b], tension[d], u);
+
+            // passive material coordinate: fresh crust is fixed where it forms; a boundary copy takes its source's;
+            // otherwise interpolate, so noise indexed by it stretches with the crust instead of jumping
+            if (rift) matCoord[m] = pm;
+            else if (MeshLimits.Boundary(thickness[b], density[b], thickness[d], density[d], M))
+                matCoord[m] = matCoord[density[b] >= density[d] ? b : d];
+            else matCoord[m] = math.normalizesafe(math.lerp(matCoord[b], matCoord[d], u), pm);
 
             if (rift)
             {
@@ -583,6 +601,7 @@ namespace PlanetGen.Tectonics.MeshSim
             float tg = thickness[gone], dg = density[gone], cfg = cfrac[gone];
             float ag = age[gone], Dg = damage[gone], og = orogeny[gone], eg = extension[gone], arg = arc[gone], sg = shear[gone], hg = hotspot[gone];
             float faG = faultActivity[gone]; byte ftG = faultType[gone];
+            float4 pG = prov[gone]; float mG = metaGrade[gone];   // passive history
             float3 velG = vel[gone];
             bool merge = !slabCollapse;
             if (merge)
@@ -615,7 +634,7 @@ namespace PlanetGen.Tectonics.MeshSim
             {
                 // degenerate ring: hand everything to the survivor (or consume it for a slab)
                 if (slabCollapse && M.subductionSink) consumed = vg;
-                else Receive(surv, vg, fg, ag, Dg, og, eg, arg, sg, hg, faG, ftG);
+                else Receive(surv, vg, fg, ag, Dg, og, eg, arg, sg, hg, faG, ftG, pG, mG);
             }
             else
             {
@@ -623,7 +642,7 @@ namespace PlanetGen.Tectonics.MeshSim
                 {
                     float g = gain[k];
                     if (g <= 0f) continue;
-                    Receive(S[k], vg * g / total, fg, ag, Dg, og, eg, arg, sg, hg, faG, ftG);
+                    Receive(S[k], vg * g / total, fg, ag, Dg, og, eg, arg, sg, hg, faG, ftG, pG, mG);
                 }
                 consumed = vg * (1f - recv / total);
             }
@@ -646,7 +665,8 @@ namespace PlanetGen.Tectonics.MeshSim
         }
 
         /// <summary>Mixes received volume (and the attributes it carries) into v, weighted by volume.</summary>
-        void Receive(int v, float dv, float fg, float ag, float Dg, float og, float eg, float arg, float sg, float hg, float faG, byte ftG)
+        void Receive(int v, float dv, float fg, float ag, float Dg, float og, float eg, float arg, float sg, float hg, float faG, byte ftG,
+                     float4 pG, float mG)
         {
             if (dv <= 0f) return;
             float vv = volume[v];
@@ -660,6 +680,7 @@ namespace PlanetGen.Tectonics.MeshSim
             arc[v] = math.lerp(arc[v], arg, w);
             shear[v] = math.lerp(shear[v], sg, w);
             hotspot[v] = math.lerp(hotspot[v], hg, w);
+            prov[v] = math.lerp(prov[v], pG, w); metaGrade[v] = math.lerp(metaGrade[v], mG, w);   // passive; matCoord stays the receiver's
             if (faG * w > faultActivity[v]) { faultActivity[v] = faG; faultType[v] = ftG; }
         }
 

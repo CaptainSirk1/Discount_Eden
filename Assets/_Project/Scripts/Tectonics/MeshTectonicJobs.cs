@@ -471,6 +471,9 @@ namespace PlanetGen.Tectonics.MeshSim
         [WriteOnly] public NativeArray<float> achieved, arcW, sinkSub, srcFloor, sinkFelsic, sinkDelam, sinkDelamFelsic, accrete;
         public NativeArray<byte> faultType;
         public NativeArray<float3> faultDir;
+        // passive material history (never read by the mechanics)
+        public NativeArray<float4> prov;
+        public NativeArray<float> metaGrade;
 
         public void Execute(int i)
         {
@@ -528,6 +531,10 @@ namespace PlanetGen.Tectonics.MeshSim
             float cl = rClose[i], op = rOpen[i], sh = rShear[i], crumple = rCrumple[i], over = rOver[i];
             float od = math.exp(-dt / P.orogenyDecay);
             orogeny[i] = orogeny[i] * od + (crumple + P.overThick * over) * dt * P.orogenyGain;
+            // passive history: sinks and delamination remove the column's mix unchanged; floor fill adds primary
+            // crust (the same share ageMix uses); metamorphic grade = peak orogeny the material has seen
+            prov[i] = math.lerp(new float4(1f, 0f, 0f, 0f), prov[i], ageMix);
+            metaGrade[i] = math.max(metaGrade[i] * ageMix, orogeny[i]);
             arc[i] = arc[i] * math.exp(-dt / P.arcDecay) + over * dt * P.arcGain;
             shear[i] = shear[i] * od + sh * dt;
 
@@ -639,6 +646,11 @@ namespace PlanetGen.Tectonics.MeshSim
         [ReadOnly] public NativeArray<float3> pos;
         [ReadOnly] public NativeArray<float> volume, felsic, area, thickness, cfrac, erosionLimit;
         [WriteOnly] public NativeArray<float> volumeTmp, felsicTmp, sinkErosion, sinkErosionFelsic, moveErosion;
+        // passive history: net deposition becomes sedimentary material; net loss leaves the mix unchanged
+        [ReadOnly] public NativeArray<float4> prov;
+        [ReadOnly] public NativeArray<float> metaGrade;
+        [WriteOnly] public NativeArray<float4> provTmp;
+        [WriteOnly] public NativeArray<float> metaTmp;
 
         public void Execute(int i)
         {
@@ -673,6 +685,9 @@ namespace PlanetGen.Tectonics.MeshSim
             sinkErosion[i] = rec;
             sinkErosionFelsic[i] = recF;
             moveErosion[i] = outV;
+            float sed = newVolume > 0f ? math.saturate((dv - rec) / newVolume) : 0f;   // share of the column just deposited
+            provTmp[i] = math.lerp(prov[i], new float4(0f, 0f, 1f, 0f), sed);
+            metaTmp[i] = metaGrade[i] * (1f - sed);
         }
     }
 
@@ -683,6 +698,10 @@ namespace PlanetGen.Tectonics.MeshSim
         public MeshParams M;
         [ReadOnly] public NativeArray<float> volumeTmp, felsicTmp, area;
         public NativeArray<float> volume, felsic, thickness, cfrac;
+        [ReadOnly] public NativeArray<float4> provTmp;
+        [ReadOnly] public NativeArray<float> metaTmp;
+        [WriteOnly] public NativeArray<float4> prov;
+        [WriteOnly] public NativeArray<float> metaGrade;
 
         public void Execute(int i)
         {
@@ -690,6 +709,7 @@ namespace PlanetGen.Tectonics.MeshSim
             float v = volumeTmp[i];
             volume[i] = v;
             felsic[i] = felsicTmp[i];
+            prov[i] = provTmp[i]; metaGrade[i] = metaTmp[i];
             float t = v / math.max(area[i], 1e-12f);
             thickness[i] = t;
             cfrac[i] = MeshLimits.CrustType(t, v, felsicTmp[i], M);
@@ -818,6 +838,9 @@ namespace PlanetGen.Tectonics.MeshSim
         public NativeArray<float> cellArea, contArea, cellArcW;
         public NativeArray<int> subCnt;
         public NativeArray<double> diag;
+        // passive material history (never read by the mechanics)
+        public NativeArray<float4> prov;
+        public NativeArray<float> metaGrade;
 
         public void Execute()
         {
@@ -922,6 +945,10 @@ namespace PlanetGen.Tectonics.MeshSim
                     if (dep <= 0f && accd <= 0f) continue;
                     float v = volume[i];
                     age[i] = age[i] * (v / (v + dep));          // new magmatic material is age 0 (accreted keeps its age)
+                    // passive history: arc magma and relaminated (accreted) slab material mix into the column
+                    float vNew = math.max(v + dep + accd, 1e-20f);
+                    prov[i] = (prov[i] * v + new float4(0f, dep, accd, 0f)) / vNew;
+                    metaGrade[i] = metaGrade[i] * (v / vNew);
                     v += dep + accd;
                     volume[i] = v;
                     felsic[i] = felsic[i] + dep * M.magmaFelsic + accd;

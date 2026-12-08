@@ -98,7 +98,8 @@ Always:
 - **Active code:** `Assets/_Project/`
   - `Scripts/Tectonics/`: assembly `DiscountEden.Tectonics` (runtime) and `Scripts/Tectonics/Editor/` → `DiscountEden.Tectonics.Editor`. Code namespaces are `PlanetGen.Tectonics` / `PlanetGen.Tectonics.MeshSim`, which don't match the assembly names (naming convention **Open**).
   - `PlanetTectonicsMesh.cs`: the MonoBehaviour entry point. Simulation steps are Burst jobs in `Mesh*Job(s).cs` and `MeshStep.cs`. Shared data types are in `TectonicTypes.cs`.
-  - `Shaders/Tectonics/`: preview and wireframe shaders.
+  - `Scripts/Surface/`: assembly `DiscountEden.Surface` (namespace `PlanetGen.Surface`): planetary composition and environment settings (`PlanetEnvironment`) and the realism ("Natural") view. It only reads tectonics, through `PlanetTectonicsMesh.PreviewUploaded` / `TryGetSurfaceView` (see `Docs/Surface/SURFACE_COMPOSITION.md`).
+  - `Shaders/Tectonics/`: preview and wireframe shaders. `Shaders/Surface/`: the Natural view shader.
   - `Scenes/TectonicsSandbox.unity`: the working scene (a `Planet` object, camera, light).
   - `Settings/`: URP assets.
 - **`Archive/`** (repo root, outside `Assets/`, not compiled): `Gen_Test_1`, an earlier prototype. Use it for reference only and don't modify or revive it unless asked.

@@ -1,0 +1,22 @@
+{
+    "name": "DiscountEden.Surface.Editor",
+    "rootNamespace": "PlanetGen.Surface",
+    "references": [
+        "DiscountEden.Surface",
+        "DiscountEden.Tectonics",
+        "Unity.Burst",
+        "Unity.Collections",
+        "Unity.Mathematics"
+    ],
+    "includePlatforms": [
+        "Editor"
+    ],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [],
+    "versionDefines": [],
+    "noEngineReferences": false
+}

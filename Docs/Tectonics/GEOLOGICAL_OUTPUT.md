@@ -77,6 +77,11 @@ the simulation, not from physics; it is defined by its rule, and consumers must 
 | `arcVolcanism` | float | index | decaying subduction-arc magmatism | linear |
 | `shear` | float | index | decaying accumulated transform shear | linear |
 | `plumeExposure` | float | index | accumulated hotspot exposure (`hotspot` today) | linear |
+| `materialCoord` | float3 | unit vector | material coordinate fixed to the crust (position when it formed); index procedural detail with it (`Docs/Surface/SURFACE_COMPOSITION.md` §3.1) | normalised lerp |
+| `provenance` | float4 | fractions, sum 1 | column origin: primary / arc magmatic / sedimentary-accreted / plume (reserved, 0) | linear, renormalise |
+| `metamorphicGrade` | float | orogeny index | peak orogeny the material has experienced; never decays | linear |
+
+The last three were added 2026-12-07 (Experimental, passive: they do not affect the trajectory).
 
 Planned additions (not in the simulation yet):
 - `inheritedWeakness`: the persistent suture field proposed for step 2, which marks old collision belts. A strong

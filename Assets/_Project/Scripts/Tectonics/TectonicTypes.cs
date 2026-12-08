@@ -176,6 +176,10 @@ namespace PlanetGen.Tectonics
         public float elevationKm;     // rough isostatic starting point, replace freely
         public float felsic;          // mesh sim: differentiated (continental-type) share of the crust, 0..1
         public float damage;          // mesh sim: fracture damage 0..1 (active or recent faulting)
+        // passive material history (Docs/Surface/SURFACE_COMPOSITION.md §3.1; Experimental)
+        public Vector3 materialCoord; // unit vector fixed to the crust; index procedural detail with it
+        public Vector4 provenance;    // column fractions: x primary, y arc magmatic, z sedimentary/accreted, w plume (reserved, 0)
+        public float metamorphicGrade;// peak orogeny index experienced (never decays)
     }
 
     [Serializable]
