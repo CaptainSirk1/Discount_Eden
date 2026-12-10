@@ -133,6 +133,8 @@ namespace PlanetGen.Tectonics.MeshSim
         [Range(0.05f, 1f)] public float oceanicCoherenceFactor = D.oceanicCoherenceFactor;
         [Tooltip("CG iterations per step. Converged iterations are no-ops; raise for larger coherence or resolution.")]
         [Range(4, 200)] public int strengthSolveIterations = D.strengthSolveIterations;
+        [Tooltip("Experimental: start each solve from the previous step's solution instead of the lagged velocity, so a solve cut off at the iteration cap keeps converging across steps.")]
+        public bool strengthSolveWarmStart = D.strengthSolveWarmStart;
         [Tooltip("Relative residual at which the solve stops.")]
         public float strengthSolveTolerance = D.strengthSolveTolerance;
         [Tooltip("Weight of compressive stress relative to tensile stress for damage (crust is stronger in compression).")]
@@ -298,6 +300,7 @@ namespace PlanetGen.Tectonics.MeshSim
             gravityLock = gravityLock, gravityLockMarginKm = gravityLockMarginKm, maxThicknessKm = maxThicknessKm,
             enableStrengthSolve = enableStrengthSolve, plateCoherenceRad = plateCoherenceRad, oceanicCoherenceFactor = oceanicCoherenceFactor,
             strengthSolveTolerance = strengthSolveTolerance, strengthSolveIterations = strengthSolveIterations,
+            strengthSolveWarmStart = strengthSolveWarmStart,
             compressiveStressWeight = compressiveStressWeight, continentalRigidity = continentalRigidity,
             rigidBlockDamageLimit = rigidBlockDamageLimit, rigidBlockMinVertices = rigidBlockMinVertices,
             enableExtensionResistance = enableExtensionResistance, extensionStiffness = extensionStiffness, extensionAgeFactor = extensionAgeFactor,

@@ -514,7 +514,7 @@ chaos-noise floor. Effect = time-mean (≥ 500 Myr) of the snapshot metrics, inc
 | A. No effect at all | `extensionStiffness`, `plateCoupling` | state hashes bit-identical to the reference at both values. Used only when the strength solve is off (`springOn` false: `MeshTectonicJobs.cs` couple/extension fallback) | decide whether the strength-solve-off fallback mode stays. If it goes, these two and its branch go with it; if it stays, move them under that mode |
 | A. No effect at all | `convectionSpreadFloor` | bit-identical. The floor binds only when the cells' temperature spread collapses, which the lifecycle's intrinsic strengths prevent | hard-code (0.05) as a safeguard |
 | B. Output-field only | `orogenyGain`, `orogenyDecayMyr`, `overridingThickening`, `arcGain`, `arcDecayMyr`, `plumeThreshold`, `plumeRadius` | dynamics bit-identical; output fields change strongly (outZ 9–68) | keep for now: they shape debug views and planned export fields. Revisit the two gains (pure scale) with the export units |
-| C. Within noise (dynZ ≤ 3) | `gravitySpreading`, `temperatureNoise`, `faultMemoryMyr`, `magmaReleaseMyr`, `gravityLockMarginKm`, `strengthSolveIterations`, `felsicBuoyantColumnKm`, `damageNucleation` | no detectable effect at ×0.5 / ×2 | candidates for hard-coding, after the 20k confirmation |
+| C. Within noise (dynZ ≤ 3) | `gravitySpreading`, `temperatureNoise`, `faultMemoryMyr`, `magmaReleaseMyr`, `gravityLockMarginKm`, `strengthSolveIterations`, `felsicBuoyantColumnKm`, `damageNucleation` | no detectable effect at ×0.5 / ×2 | candidates for hard-coding, after the 20k confirmation. **`strengthSolveIterations` failed it** (2026-12-10): at 20k, ≤ 20 iterations halves continental speed (see "Step profile and solver iteration sweep") |
 | C′. Borderline (dynZ 3–4) | `delaminationRatePerMyr`, `insulationOnset`, `insulationHeat`, `compressiveStressWeight`, `felsicSubductionFraction`, `barrierAgeFactor` | weak, possibly real effects (`insulationOnset` outZ 7: hotspot field) | include in the 20k confirmation; decide per parameter |
 | D. Numerical knobs with real effect | `meshJitter`, `maxStepFraction`, `compressionMergeLength`, `strengthSolveTolerance`, `constraintPasses`, `sliverAltitude` (hi only) | dynZ 6–18, mostly aggregation, fragment count, continental speed: results are not numerically converged in these at 5k | not removal candidates. Consider a separate "solver" group hidden from normal advanced settings; re-check sensitivity at 20k |
 
@@ -573,6 +573,112 @@ The simulation is the limit, not rendering. Live animation reaches ~6–8 Myr/s 
 - Verified: the 2-seed regression with the settings of `20261207_214640_regression_provenance_after` gives
   bit-identical `samples.csv` and `lagcurve.csv` (`20261208_125323_regression_solver_hybrid_matched`). The
   determinism check passed (`20261208_125737_determinism`: identical at 1 and 37 steps per batch, 1000 Myr).
+
+### Step profile and solver iteration sweep (2026-12-10, branch `perf-solver-sweep`)
+
+**Profile.** Measured in the editor, safety checks probably on (not confirmed). Settings: scene, seed 7856, 24.5k live
+vertices, 300–320 Myr. Each stage was completed separately over 10 steps. The stage times add up to 153 ms per step;
+normal steps took ~155 ms.
+
+| Stage | ms / step | Share |
+|---|---|---|
+| Strength solve (60 iterations) | 105.3 | 69% |
+| Topology (repair, flips, collisions, collapse, split) | 20.8 | 14% |
+| Couple passes (6) | 10.7 | 7% |
+| Drive, velocity, blocks, move, area, integrate, erosion, sync, budget | ~16 | ~10% |
+
+- **The solve never converges at these settings.** It hits the 60-iteration cap on every step at tolerance 0.02. The
+  "26–55 iterations" noted above was measured on 2026-12-08 with different scene settings. Fixed setup and finish
+  cost 5 ms; each iteration costs ~1.7 ms.
+- **Topology:** running the job a second time straight after the first takes 13 ms with almost nothing left to change.
+  So ~13 ms is scanning all ~81k triangle slots several times, and ~10 ms is real work (per step: ~21 splits,
+  18 collapses, 88 flips).
+  - Checking edges every other step, or half of them per step, would save at most ~6–7 ms (~4%). The cost is a looser
+    spacing cap and more inversions, so it was not tested.
+
+**Iteration sweep.** No code change: `strengthSolveIterations` was capped, and the scene settings were frozen at the
+start. Seeds 1–3, ~20k vertices, 1500 Myr (`TectonicsRuns/20261210_*_solverIt{60,40,20,10}_20k`). Effects are
+time-means at ≥ 500 Myr. z is the difference from the 60-iteration reference in units of the reference's
+between-seed sd (3 seeds, so a rough noise scale).
+
+| | 60 (ref) | 40 | 20 | 10 |
+|---|---|---|---|---|
+| batch throughput, Myr/s | 5.67 | 6.76 (1.19×) | 8.95 (1.58×) | 11.16 (1.97×) |
+| continental speed, rad/Myr | 0.00199 | 0.00165 (z −1.2) | 0.00091 (−3.9) | 0.00091 (−3.9) |
+| extension index | 0.73 | 0.86 (+1.1) | 1.23 (+4.3) | 1.74 (+8.8) |
+| orogeny index | 0.0016 | 0.0016 (+0.3) | 0.0020 (+3.1) | 0.0027 (+8.4) |
+| damage | 0.42 | 0.40 (−1.2) | 0.40 (−1.6) | 0.51 (+6.9) |
+| continental age, Myr | 968 | 967 (−0.1) | 937 (−3.4) | 836 (−14) |
+| oceanic age, Myr | 386 | 384 (0.0) | 299 (−2.9) | 243 (−4.8) |
+| continental area, count, largest share, aggregation, thickness, relief | | within noise | within noise | mostly within noise (fragments −2.6) |
+
+- Validator ok and |residual| ≤ 2.6e-8 at every cap.
+- **Result:** lowering the cap is **not** free at 20k, which contradicts the 5k parameter audit (class C).
+  - At 20 iterations and below, continents move at about half speed and deform internally more: more extension,
+    orogeny and damage, with younger crust. Rigidity is not propagated across whole plates when the solve is cut
+    off early.
+  - At 40, the shifts are in the same direction but within noise, for a 1.19× gain.
+- **Next candidate:** make the solve converge in fewer iterations (a warm start from the previous step's solution,
+  or a better preconditioner) instead of truncating it.
+
+### Strength-solve warm start from the previous solution (Experimental, 2026-12-10)
+
+**Why.** The solve was warm-started from `vel`. `vel` relaxes toward the solved velocity by only ~4% per step
+(`velocityInertiaMyr` 20, dt 0.89), so every step restarted far from the answer and discarded the previous step's
+iterations.
+
+**What.** `strengthSolveWarmStart` (setting, default **off**) starts the solve from `sx`, the previous step's
+solution.
+- A new `MeshSpringProjectXJob` re-projects `sx` onto the tangent plane at the current positions.
+- `MeshTopologyJob` carries `sx` through splits (lerp) and merges (area-weighted), like `vel`.
+- `sx` was already part of the checkpoint state, so rewind stays bit-exact. It is not in `StateHash`.
+- Iterations now accumulate across steps while the solution changes slowly.
+
+**Verified**
+- **Compiles** with no console errors.
+- **Off is bit-identical:** with the setting off, seed 1 reproduces the `solverIt60_20k` state hashes at 0–200 Myr.
+- **Accuracy (seed 1, 20k, ~300 Myr, mean of 5 steps):** relative error against a 600-iteration solve, whose residual
+  ratio is 4e-5. A 2400-iteration solve drifted (residual ratio 0.3, float precision), so it was not used.
+
+  | Solve | Velocity error | Edge stretch-rate error |
+  |---|---|---|
+  | from `vel`, 60 iterations | 29% | 129% |
+  | from `vel`, 20 iterations | 43% | 88% |
+  | from `sx`, 20 iterations | 27% | 54% |
+  | from `sx`, 10 iterations | 28% | 50% |
+
+  - The 60-iteration solve from `vel` ends at residual ratio ~0.11, not the 0.02 tolerance. Reaching the tolerance
+    from `vel` takes ~200–300 iterations. **The tuned look includes this truncation.**
+- **Batches.** Same seeds, settings and span as the sweep above (`TectonicsRuns/20261210_*_warmIt{40,20,10}_20k`).
+  z is against the 60-iteration reference.
+
+  | | 60 from `vel` (ref) | warm 40 | warm 20 | warm 10 |
+  |---|---|---|---|---|
+  | step time, focused (seed 1, ~450 Myr) | 155–166 ms | 119 ms (1.35×) | 91–95 ms (**1.7×**) | 75 ms (2.1×) |
+  | iterations used | 60 | 33 (often converges) | 19–20 | 10 |
+  | continental speed, rad/Myr | 0.00199 | 0.00193 (−0.2) | 0.00219 (+0.7) | 0.00153 (−1.7) |
+  | extension index | 0.73 | 0.79 (+0.6) | 0.83 (+0.9) | 1.05 (+2.8) |
+  | orogeny index | 0.0016 | 0.0014 (−1.6) | 0.0016 (0.0) | 0.0018 (+1.3) |
+  | damage | 0.42 | 0.35 (**−5.0**) | 0.38 (−2.7) | 0.37 (−3.7) |
+  | continents (mean count) | 2.7 | 2.6 (−0.7) | 2.3 (−2.6) | 3.0 (+2.4) |
+  | crust ages, area, largest share, aggregation, thickness, relief | | within noise | within noise | within noise |
+
+  - Validator ok and |residual| ≤ 1.4e-8 everywhere.
+  - Batch Myr/s is not used for speed here: it varied with editor focus (warm 10 batch-timed slower than warm 20).
+- **Reading.**
+  - Warm start removes the plate-softening that truncation caused: continental speed, extension, orogeny and ages
+    stay at the reference at 20 and 40 iterations.
+  - Damage is lower by 9–16% at every warm-start cap. This is consistent with the more accurate solve, which no
+    longer overstates edge stretch rates (129% error at 60 from `vel`). So it is the model behaving closer to its own
+    equations, not a degradation, but it is a visible change.
+  - At 10 iterations, extension starts to rise again.
+- **Decided (2026-12-10): warm start stays off by default; it remains an opt-in inspector toggle
+  (`strengthSolveWarmStart`).** Defaults stay 60 iterations from `vel`, so fixed-seed results are unchanged.
+  - Inspector review: the lower damage is visible. Warm-start runs tend to produce larger continents that break
+    up in more uniform ways. Not a deal breaker, but the 1.7× speedup did not justify changing the look.
+  - Implication: the current breakup character partly depends on the truncated solve's overstated stretch rates.
+    If the solve is made more accurate by any route (warm start, more iterations, a better preconditioner),
+    damage parameters would need retuning to keep the same fragmentation.
 
 ### Timeline: visual replay and checkpoints (Experimental)
 

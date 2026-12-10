@@ -82,9 +82,12 @@ namespace PlanetGen.Tectonics.MeshSim
     public struct MeshSpringSetupJob : IJobParallelFor
     {
         public MeshParams M;
+        /// <summary>Start from <see cref="start"/> = sx (the previous solution) instead of vel. Off: vel, as before.</summary>
+        public bool fromSolution;
         [ReadOnly] public NativeArray<int> V, O, vc;
         [ReadOnly] public NativeArray<byte> alive;
         [ReadOnly] public NativeArray<float3> pos, vel, velNext;
+        [ReadOnly] public NativeArray<float3> start;
         [ReadOnly] public NativeArray<float> area, thickness, cfrac, density, age, damage;
         [WriteOnly] public NativeArray<float3> sb, sr, sz, sp;
         [WriteOnly] public NativeArray<float> sdiag, spart;
@@ -97,7 +100,8 @@ namespace PlanetGen.Tectonics.MeshSim
             if (alive[i] == 0) { spart[i] = 0f; return; }
             float3 pi = pos[i];
             float ai = area[i];
-            float3 x = vel[i] - pi * math.dot(vel[i], pi);   // warm start: last step's velocity
+            var x0 = fromSolution ? start : vel;
+            float3 x = x0[i] - pi * math.dot(x0[i], pi);   // warm start: last step's velocity, or last step's solution
             float3 b = velNext[i] * ai;
             float3 Ax = x * ai;
             float diag = ai;
@@ -111,7 +115,7 @@ namespace PlanetGen.Tectonics.MeshSim
                 if (k > 0f)
                 {
                     float3 e = math.normalizesafe(pj - pi);
-                    float3 xj = vel[j] - pj * math.dot(vel[j], pj);
+                    float3 xj = x0[j] - pj * math.dot(x0[j], pj);
                     Ax += e * (k * math.dot(x - xj, e));
                     float3 et = e - pi * math.dot(e, pi);
                     diag += k * math.lengthsq(et);
@@ -272,16 +276,25 @@ namespace PlanetGen.Tectonics.MeshSim
         /// <summary>Chains the CG solve after dep. Result in velNext (target velocities with crustal strength applied)
         /// and tension (spring stress). iterations = maximum count; the solve stops once converged.</summary>
         public static JobHandle Schedule(SphereMeshState s, in MeshParams M, int iterations, float tolerance, JobHandle dep)
+            => Schedule(s, M, iterations, tolerance, false, dep);
+
+        /// <summary>fromSolution: warm-start from sx, the previous step's solution (carried through topology edits),
+        /// instead of the inertia-lagged vel. With vel the solve restarts from far away every step; with sx the
+        /// iterations accumulate across steps while the solution changes slowly. Experimental (2026-12-10).</summary>
+        public static JobHandle Schedule(SphereMeshState s, in MeshParams M, int iterations, float tolerance, bool fromSolution, JobHandle dep)
         {
             int cap = s.VCap;
             var h = new MeshSpringClearJob { scalars = s.springScalars }.Schedule(dep);
             h = new MeshSpringSetupJob
             {
-                M = M, V = s.V, O = s.O, vc = s.vc, alive = s.alive, pos = s.pos, vel = s.vel, velNext = s.velNext,
+                M = M, fromSolution = fromSolution, start = s.sx,
+                V = s.V, O = s.O, vc = s.vc, alive = s.alive, pos = s.pos, vel = s.vel, velNext = s.velNext,
                 area = s.area, thickness = s.thickness, cfrac = s.cfrac, density = s.density, age = s.age, damage = s.damage,
                 sb = s.sb, sr = s.sr, sz = s.sz, sp = s.sp, sdiag = s.sdiag, spart = s.spart, kc = s.kc, lc = s.lc
             }.Schedule(cap, 128, h);
-            h = new MeshSpringInitXJob { alive = s.alive, pos = s.pos, vel = s.vel, sx = s.sx }.Schedule(cap, 512, h);
+            // sx = the start vector, tangent-projected at the current positions
+            if (fromSolution) h = new MeshSpringProjectXJob { alive = s.alive, pos = s.pos, sx = s.sx }.Schedule(cap, 512, h);
+            else h = new MeshSpringInitXJob { alive = s.alive, pos = s.pos, vel = s.vel, sx = s.sx }.Schedule(cap, 512, h);
             h = new MeshSpringStartJob { tolerance = tolerance, spart = s.spart, scalars = s.springScalars }.Schedule(h);
             for (int it = 0; it < iterations; it++)
             {
@@ -323,6 +336,21 @@ namespace PlanetGen.Tectonics.MeshSim
         {
             if (alive[i] == 0) return;
             float3 p = pos[i], v = vel[i];
+            sx[i] = v - p * math.dot(v, p);
+        }
+    }
+
+    /// <summary>Warm start from the previous solution: sx projected onto the tangent plane at the current position.</summary>
+    [BurstCompile]
+    public struct MeshSpringProjectXJob : IJobParallelFor
+    {
+        [ReadOnly] public NativeArray<byte> alive;
+        [ReadOnly] public NativeArray<float3> pos;
+        public NativeArray<float3> sx;
+        public void Execute(int i)
+        {
+            if (alive[i] == 0) return;
+            float3 p = pos[i], v = sx[i];
             sx[i] = v - p * math.dot(v, p);
         }
     }

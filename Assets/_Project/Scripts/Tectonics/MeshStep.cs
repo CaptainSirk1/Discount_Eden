@@ -39,6 +39,9 @@ namespace PlanetGen.Tectonics.MeshSim
         public float continentalRigidity, rigidBlockDamageLimit;
         public int rigidBlockMinVertices;
         public int strengthSolveIterations;
+        /// <summary>Experimental (2026-12-10): start each strength solve from the previous step's solution (sx) instead of
+        /// the inertia-lagged velocity, so a solve cut off at the iteration cap continues across steps.</summary>
+        public bool strengthSolveWarmStart;
         // extension & damage
         public bool enableExtensionResistance;
         public float extensionStiffness, extensionAgeFactor, extensionThicknessFactor, fracturedCrustResistance;
@@ -336,7 +339,7 @@ namespace PlanetGen.Tectonics.MeshSim
             orogeny = s.orogeny, extension = s.extension, arc = s.arc, shear = s.shear, hotspot = s.hotspot,
             faultActivity = s.faultActivity, damage = s.damage, magma = s.magma, tension = s.tension,
             flashSplit = s.flashSplit, flashCollapse = s.flashCollapse, stats = s.stats, ledger = s.ledger, convAccrete = s.convAccrete,
-            matCoord = s.matCoord, prov = s.prov, metaGrade = s.metaGrade
+            matCoord = s.matCoord, prov = s.prov, metaGrade = s.metaGrade, sx = s.sx
         };
 
         public static MeshSyncJob Sync(SphereMeshState s, in MeshParams M) => new MeshSyncJob
@@ -365,6 +368,10 @@ namespace PlanetGen.Tectonics.MeshSim
 
         public static JobHandle ScheduleStep(SphereMeshState s, in MeshParams M, float dt, uint step, int passes, int rigidityPasses,
             int solveIterations, float solveTolerance, JobHandle dep)
+            => ScheduleStep(s, M, dt, step, passes, rigidityPasses, solveIterations, solveTolerance, false, dep);
+
+        public static JobHandle ScheduleStep(SphereMeshState s, in MeshParams M, float dt, uint step, int passes, int rigidityPasses,
+            int solveIterations, float solveTolerance, bool solveWarmStart, JobHandle dep)
         {
             int cap = s.VCap;
             bool relax = M.relax > 0f;
@@ -373,7 +380,7 @@ namespace PlanetGen.Tectonics.MeshSim
             h = Velocity(s, M, dt).Schedule(cap, 128, h);
             if (M.springOn && solveIterations > 0)
             {
-                h = MeshSpringSchedule.Schedule(s, M, solveIterations, solveTolerance, h);
+                h = MeshSpringSchedule.Schedule(s, M, solveIterations, solveTolerance, solveWarmStart, h);
                 h = Blocks(s, M).Schedule(h);
             }
             for (int p = 0; p < passes; p++) h = Couple(s, M, p, rigidityPasses).Schedule(cap, 256, h);
@@ -562,7 +569,7 @@ namespace PlanetGen.Tectonics.MeshSim
                 uint step = (uint)StepIndex;
                 var M = ParamsAt(StepIndex * Dt);
                 h = MeshStep.ScheduleStep(s, M, Dt, step, passes, Settings.plateRigidityPasses,
-                    Settings.strengthSolveIterations, Settings.strengthSolveTolerance, h);
+                    Settings.strengthSolveIterations, Settings.strengthSolveTolerance, Settings.strengthSolveWarmStart, h);
                 StepIndex++;
             }
             return h;

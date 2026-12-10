@@ -49,6 +49,8 @@ namespace PlanetGen.Tectonics.MeshSim
         public NativeArray<float3> matCoord;
         public NativeArray<float4> prov;
         public NativeArray<float> metaGrade;
+        // strength-solve solution, carried like vel so a warm start from it stays valid after edits (never read here)
+        public NativeArray<float3> sx;
 
         int _splits, _collapses, _flips, _subducted, _capHits, _rifts;
 
@@ -476,6 +478,8 @@ namespace PlanetGen.Tectonics.MeshSim
             float3 v = math.lerp(vel[b], vel[d], u);
             v -= pm * math.dot(v, pm);
             posTmp[m] = pm; vel[m] = v; velNext[m] = v;
+            float3 xs = math.lerp(sx[b], sx[d], u);
+            sx[m] = xs - pm * math.dot(xs, pm);
             slab[m] = float3.zero;
             nearest[m] = u < 0.5f ? nearest[b] : nearest[d];
             float3 fd = u < 0.5f ? faultDir[b] : faultDir[d];
@@ -610,6 +614,7 @@ namespace PlanetGen.Tectonics.MeshSim
                 float w = area[gone] / math.max(area[gone] + area[surv], 1e-12f);
                 float3 v = math.lerp(vel[surv], velG, w);
                 vel[surv] = v; velNext[surv] = v;
+                sx[surv] = math.lerp(sx[surv], sx[gone], w);
             }
             bool recorded = slabCollapse && RecordConsumed(gone);
 
