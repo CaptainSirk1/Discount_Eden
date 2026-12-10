@@ -116,15 +116,23 @@ Status labels follow CLAUDE.md: **Confirmed**, **Decided**, **Experimental**, **
 
 **Step 4: Geological output contract and historical selection**
 - ⬜ Implement the contract
-- ⬜ Low-res snapshots for the timeline, full keyframes, replay from the nearest keyframe
-- ⬜ Save the chosen planet's state outright
-- ⬜ **Fast playback and timestamp selection** (user priority, 2026-11-27): the inspector's Generate (instant)
-  button is not actually instant, so it is of little use. Give users ways to play through the simulation and reach
-  the timestamp they want as fast as possible. This belongs with the timeline and keyframe work above and the UI
-  of step 3; candidates to evaluate (not decided): run ahead at full speed with the preview off, then scrub
-  the recorded low-res snapshots; resume from the nearest keyframe.
+- ✅ Timeline (2026-12-08/09, Experimental): a compressed visual replay of every step, full-state checkpoints every
+  50 Myr, and a per-step settings log. Rewinding to any shown frame re-simulates from the nearest checkpoint and is
+  bit-exact, also across live-tuning changes. See "Timeline: visual replay and checkpoints".
+- ⬜ Save the chosen planet's state outright. **Decided (user, 2026-12-09):** only when the player chooses to save,
+  never automatically. The format is **Open** and needs approval (persistent world format).
+- 🔶 **Fast playback and timestamp selection** (user priority, 2026-11-27):
+  - ✅ The strength solve is faster, with identical results: steps ~158 → 100–118 ms at 24k.
+  - ✅ With `runAhead`, Animate simulates at full speed while the view plays the replay.
+  - ✅ Replay at 1×/2×/4× of the simulation's own rate, with scrubbing and stepping.
+  - ✅ Rewind to the chosen frame. User-tested in the inspector (2026-12-09).
+  - ⬜ The simulation itself is still the limit (~6–8 Myr/s at 24k), so Generate still takes about a minute per
+    500 Myr. It is not instant.
+  - ⬜ Step 3's player-facing UI.
 
 **Phase 2 (informs design only, not implemented now):** environment boundaries, sea level, realistic visualisation.
+(Sea level and the realistic "Natural" view have since been built as the separate Surface system, Experimental,
+2026-12-07: see `Docs/Surface/SURFACE_COMPOSITION.md`.)
 
 ## Confirmed requirements (from the Phase 1 brief)
 
@@ -533,6 +541,150 @@ Everything else (dynZ ≥ 4) shapes the result and stays.
   edges). This is inherent to the projection.
 - Verified 2026-11-25 at ~20k vertices: map pixels match preview vertex colours (mean RGB error 0.013 vs 0.52 for
   a vertically flipped map); seam columns fully filled; view switching redraws while paused.
+
+## Animation speed and timeline playback (Experimental, 2026-12-08)
+
+### Where the time goes
+
+Measured in the editor on 2026-12-08 at ~23,900 vertices, 300–600 Myr, dt 0.89 Myr, with editor safety checks on unless stated.
+
+| Cost | Time | When |
+|---|---|---|
+| Simulation step, before the solver change | ~158 ms (~118 ms with safety checks off) | every step |
+| Simulation step, after the solver change | ~100–118 ms | every step |
+| Strength solve, before (40 vs 0 iterations) | ~60 ms of the step | every step |
+| Tectonics preview + upload | ~3 ms | per batch |
+| Natural view (Surface handler) | ~9 ms | per batch |
+| Diagnostics | ~3 ms | every 10 batches |
+
+The simulation is the limit, not rendering. Live animation reaches ~6–8 Myr/s at this size, whatever
+`animMyrPerSecond` asks for.
+
+### Strength solve (Decided, results unchanged)
+
+- Before: every CG iteration scheduled six jobs (one parallel sweep, three serial reductions, two small updates), and
+  all `strengthSolveIterations` were scheduled even after convergence. Converged iterations did no work, but each
+  still cost its scheduling and wake-up time.
+- Now: one parallel sweep (`MeshSpringApplyJob`) plus one serial job (`MeshSpringIterateJob`) per iteration. Once
+  converged, a `Done` flag makes the remaining iterations return at once. The solve converges in about 26–55 of the
+  60 allowed iterations at 24k.
+- Same arithmetic in the same order. A first, fully serial version was slower at 24k (170–200 ms per step), so the
+  sweep stays parallel.
+- Verified: the 2-seed regression with the settings of `20261207_214640_regression_provenance_after` gives
+  bit-identical `samples.csv` and `lagcurve.csv` (`20261208_125323_regression_solver_hybrid_matched`). The
+  determinism check passed (`20261208_125737_determinism`: identical at 1 and 37 steps per batch, 1000 Myr).
+
+### Timeline: visual replay and checkpoints (Experimental)
+
+The design, as agreed with the user on 2026-12-08:
+- A pure visual replay of every step.
+- Simulation-state checkpoints behind it.
+- Selecting a stage rewinds the simulation to it by re-simulating from a checkpoint.
+
+**Files**
+- `PlanetReplay.cs`: `PlanetReplayTrack` and its Burst codec jobs.
+- `MeshCheckpoints.cs`: `MeshCheckpoint`, `MeshCheckpointStore`, `MeshSettingsLog`.
+- `SphereMesh.cs`: `StateBytes`, `CopyStateTo`, `CopyStateFrom`.
+- `PlanetTectonicsMesh`:
+  - Timeline settings, replay head and rewind.
+  - API: `SeekReplay`, `StepReplay`, `PlayReplay`, `PauseReplay`, `RewindToShownFrame` and `SetDisplayRenderer`.
+- Inspector controls are under the progress bar.
+
+**Visual replay**
+- With `recordTimeline` on, the planet is recorded as drawn after every step. The recorded view is the Natural view
+  when the Surface system draws it, otherwise the tectonics preview in its current `debugView`.
+- What is recorded:
+  - the mesh: positions, normals, colours, UV1/UV2 and indices;
+  - the material's float and vector properties, applied through a `MaterialPropertyBlock` on playback.
+- Encoding:
+  - positions as snorm16, scaled to the frame's bounds;
+  - normals octahedral snorm16;
+  - colours as bytes;
+  - UV components as snorm16 when |v| ≤ 1 on the key frame, otherwise as half floats.
+- Compression:
+  - each frame is stored as a delta from the previous one, split into byte planes and Deflate-compressed on a worker
+    thread (`System.IO.Compression`, no new dependency);
+  - a key frame every 16 frames, and whenever the vertex/index count or layout changes, or a value leaves its
+    quantisation range.
+- Budget: when the rest of the run would not fit in `replayBudgetMB` (default 768), the recording stride grows, so
+  frames are kept every few steps instead of every step.
+- Seeking decodes from the previous key frame and inflates frames in parallel. Inflation runs a few frames ahead for
+  playback.
+- Speeds: 1×, 2× and 4× of the rate the simulation actually ran at (measured wall time per simulated Myr).
+- The replay is visual only:
+  - debug views, the flat map, diagnostics, `Points`, `ExportMesh` and the Surface view API always describe the live
+    simulation;
+  - other debug views of a past stage need a rewind to it.
+- While a replay frame is shown, a separate replay renderer draws it, and the live renderers (the preview and the
+  Surface view) are hidden with `forceRenderingOff`.
+
+**Checkpoints**
+- A full copy of the simulation state, Deflate-compressed on a worker thread:
+  - all 99 `SphereMeshState` arrays in allocation order;
+  - the settings and the step index.
+- Recorded at step 0, then every `checkpointIntervalMyr` (default 50).
+- Past `checkpointBudgetMB` (default 512), every other checkpoint is dropped and the interval doubles.
+
+**Settings log**
+- Live tuning changes are logged per step (`MeshSettingsLog`, compared as JSON).
+- A rewind re-simulates with the settings that were in effect at each step, so the result matches the original run.
+
+**Rewind** (`RewindToShownFrame`)
+1. Restores the nearest checkpoint at or before the shown frame.
+2. Discards replay frames, checkpoints, settings-log entries and trend history after that frame.
+3. Re-simulates to the frame's exact step, at most 16 steps per tick without redraws, with a progress bar.
+4. Shows the live state. Resume continues from there with the current settings.
+
+**Costs.** Measured in the editor on 2026-12-08 with the scene's planet. The simulation mesh had ~21,700 vertices; the
+Natural-view render mesh had 40,505 vertices and 17 channels. The run was 100 Myr (114 steps).
+
+| What | Measured |
+|---|---|
+| Generate 100 Myr | 12.6 s recording, 11.2 s not recording (+12%) |
+| Replay frame | 2.3 MB raw, ~200 KB stored; 8 key frames in 114 |
+| Checkpoint | ~5 MB stored (23.8 MB raw at capacity 40,504); restore 55 ms at 20k |
+| Next frame (step/playback) | 3.1 ms average, 6 ms max: inflate wait 0, apply 1.3, dequantize 0.4, mesh upload 1.3 |
+| Random seek | 34–172 ms |
+| Playback at 1× / 4× | 8.1 / 32 Myr/s; at 4× every frame shown (~36 per s), ticks 2 ms average, 23 ms max |
+| Rewind from 50 Myr checkpoint to 62.4 Myr (14 steps) | 1.25 s |
+
+- The codec jobs set `DisableSafetyChecks`. With editor safety checks on, each NativeArray access was checked, which
+  made them ~20× slower (dequantize 6.6 → 0.35 ms). Player builds have no safety checks either way. The decode
+  jobs are `IJobParallelFor`.
+
+**Verified, 2026-12-08**
+- **Checkpoint resume.** Restoring a checkpoint and continuing gives `MeshMetrics.StateHash` values identical to the
+  continuous run (5k and 20k).
+- **Rewind.** At step 70 (62.4 Myr) the rewound state hash equals the hash of an independent fresh run to the same
+  step (`5887AB0D6C26938F`).
+- **Rendering.** A replay frame renders the Natural view correctly.
+- **Console.** No console errors or job-safety errors.
+- **User-tested in the inspector, 2026-12-09:** the timeline controls; rewinding, then changing settings and
+  continuing (the run branches with different results, as intended).
+- **Rewind across a logged settings change, 2026-12-09.**
+  - Setup: `barrierStiffness` was doubled (80 → 160) at step 68 (60.6 Myr) via live tuning (`RefreshTunables`), and
+    the run finished at step 113 (100 Myr).
+  - The rewind went to step 89 (79.3 Myr) from the 50 Myr checkpoint, so its re-simulation crossed the change. It
+    took 3.4 s for ~33 steps.
+  - The rewound hash (`5B3C2ED847670B01`) equals an independent fresh run with the old settings to step 68 and the
+    new ones after it.
+  - Controls differ, so the change mattered: new settings throughout gave `BB0E291062450038`, and old settings
+    throughout gave `54413C8456B8070F`.
+  - Finishing again from the rewound point, with the changed value in the inspector, reproduced the original end
+    state at step 113 (`E28CBA755CEA7209`).
+
+**Limitations and Open items**
+- In memory only. A domain reload discards the replay and the checkpoints, like the simulation itself.
+- Not a save format. **Decided (user, 2026-12-09):** world states are saved permanently only when the player
+  chooses to save, never automatically. The format itself is **Open**: whether it builds on checkpoints, and how it
+  relates to the geological output contract (`GEOLOGICAL_OUTPUT.md`). It needs approval before implementation, as
+  a persistent world format.
+- Recording follows whatever view is drawn. Switching views mid-run changes what later frames show (the layout
+  changes, which forces a key frame).
+- Long runs, estimated from the measured sizes: at the default budgets, a 4000 Myr run (~4,500 steps) at this size
+  needs a replay stride of about 2, keeping a frame every other step. Its 80 checkpoints (~400 MB) fit without
+  thinning. A rewind re-simulates up to 50 Myr (~56 steps, ~6–9 s at the measured 100–160 ms per step). The default budgets are **Open**.
+- Seeks far from a key frame cost up to ~170 ms at 40k render vertices.
 
 ## Erosion flux limiter (Decided, 2026-11-25)
 

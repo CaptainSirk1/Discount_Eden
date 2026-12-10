@@ -8,7 +8,11 @@ namespace PlanetGen.Tectonics.MeshSim.EditorTools
     {
         static bool _showLedger = true, _showMechanics = true, _showTrends = true;
 
-        public override bool RequiresConstantRepaint() => ((PlanetTectonicsMesh)target).IsAnimating;
+        public override bool RequiresConstantRepaint()
+        {
+            var t = (PlanetTectonicsMesh)target;
+            return t.IsAnimating || t.IsReplayPlaying || t.IsRewinding;
+        }
 
         public override void OnInspectorGUI()
         {
@@ -43,6 +47,8 @@ namespace PlanetGen.Tectonics.MeshSim.EditorTools
                     ? $"{t.CurrentTimeMyr:F0} / {t.totalTimeMyr:F0} Myr   ·   step {t.StepIndex}/{t.TotalSteps}"
                     : "No simulation";
                 EditorGUI.ProgressBar(r, t.Progress, label);
+
+                if (t.HasSimulation && t.recordTimeline) Timeline(t);
 
                 if (t.HasSimulation)
                 {
@@ -122,6 +128,56 @@ namespace PlanetGen.Tectonics.MeshSim.EditorTools
 
             EditorGUILayout.Space(4);
             DrawDefaultInspector();
+        }
+
+        static void Timeline(PlanetTectonicsMesh t)
+        {
+            EditorGUILayout.Space(2);
+            var mini = EditorStyles.miniLabel;
+            if (t.IsRewinding)
+            {
+                Rect r = GUILayoutUtility.GetRect(18, 18, GUILayout.ExpandWidth(true));
+                EditorGUI.ProgressBar(r, t.RewindProgress, $"Rewinding: re-simulating to {t.RewindTargetMyr:F0} Myr");
+                return;
+            }
+            using (new EditorGUILayout.HorizontalScope())
+            {
+                float start = t.ReplayStartMyr, end = Mathf.Max(t.CompletedTimeMyr, start + 1e-3f);
+                EditorGUI.BeginChangeCheck();
+                float shown = EditorGUILayout.Slider(new GUIContent("Timeline", "Scrub the replay. The simulation keeps its own pace."),
+                    t.DisplayTimeMyr, start, end);
+                if (EditorGUI.EndChangeCheck()) t.SeekReplay(shown);
+            }
+            using (new EditorGUILayout.HorizontalScope())
+            {
+                using (new EditorGUI.DisabledScope(t.ReplayFrameCount == 0))
+                {
+                    if (GUILayout.Button(new GUIContent("|<", "First frame"), GUILayout.Width(30))) t.SeekReplay(t.ReplayStartMyr);
+                    if (GUILayout.Button(new GUIContent("<", "Previous frame"), GUILayout.Width(26))) t.StepReplay(-1);
+                    if (t.IsReplayPlaying) { if (GUILayout.Button(new GUIContent("Pause", "Stop the replay (the simulation keeps running)"))) t.PauseReplay(); }
+                    else if (GUILayout.Button(new GUIContent("Play", "Play the replay at the chosen speed"))) t.PlayReplay();
+                    if (GUILayout.Button(new GUIContent(">", "Next frame"), GUILayout.Width(26))) t.StepReplay(1);
+                    if (GUILayout.Button(new GUIContent(">|", "Live: follow the simulation"), GUILayout.Width(30))) t.SeekReplay(t.CompletedTimeMyr);
+                }
+                EditorGUI.BeginChangeCheck();
+                int sel = t.replaySpeed == ReplaySpeed.X4 ? 2 : t.replaySpeed == ReplaySpeed.X2 ? 1 : 0;
+                sel = GUILayout.Toolbar(sel, new[] { "1x", "2x", "4x" }, GUILayout.Width(96));
+                if (EditorGUI.EndChangeCheck())
+                {
+                    Undo.RecordObject(t, "Replay speed");
+                    t.replaySpeed = sel == 2 ? ReplaySpeed.X4 : sel == 1 ? ReplaySpeed.X2 : ReplaySpeed.X1;
+                }
+            }
+            using (new EditorGUI.DisabledScope(!t.IsReplaying))
+                if (GUILayout.Button(new GUIContent("Rewind simulation to this frame",
+                        "Restore the nearest earlier checkpoint and re-simulate to the frame shown. Everything recorded after it is discarded; Resume continues from there with the current settings.")))
+                    t.RewindToShownFrame();
+            string where = t.IsReplaying ? $"Replaying {t.DisplayTimeMyr:F0} Myr" : "Live";
+            EditorGUILayout.LabelField($"{where}   ·   1x = {t.BaseReplayMyrPerSecond:F1} Myr/s", mini);
+            EditorGUILayout.LabelField($"Replay: {t.ReplayFrameCount} frames, every {t.ReplayStride} step(s), " +
+                                       $"{t.ReplayBytes / (1024f * 1024f):F0} / {t.replayBudgetMB} MB", mini);
+            EditorGUILayout.LabelField($"Checkpoints: {t.CheckpointCount} every {t.CheckpointIntervalMyr:0.#} Myr, " +
+                                       $"{t.CheckpointBytes / (1024f * 1024f):F0} / {t.checkpointBudgetMB} MB", mini);
         }
 
         /// <summary>Up to three series over the run's diagnostics history, each scaled to the shared max.</summary>

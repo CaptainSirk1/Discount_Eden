@@ -18,7 +18,8 @@ namespace PlanetGen.Tectonics.MeshSim
     //   (A + K) v = A d,     (K v)_i = P_i sum_j k_ij ((v_i - v_j) . e_ij) e_ij,  P_i = tangent projection
     //
     // are symmetric positive definite and solved with Jacobi-preconditioned conjugate gradients, warm-started from the
-    // previous velocity. Every CG iteration is one parallel one-ring sweep plus two serial O(V) dot products.
+    // previous velocity. Every CG iteration is one parallel one-ring sweep (MeshSpringApplyJob) plus one serial job for
+    // the dot products and vector updates (MeshSpringIterateJob); once converged, the remaining iterations return at once.
     //
     // Why not the local constraint passes alone: under a uniform stretch every vertex is pulled equally toward both
     // neighbours, so local corrections cancel and homogeneous extension of a continent interior is never resisted
@@ -44,7 +45,7 @@ namespace PlanetGen.Tectonics.MeshSim
 
     public static class MeshSpring
     {
-        public const int AlphaNum = 0, AlphaDen = 1, Rz = 2, RzNew = 3, Rz0 = 4, Beta = 5, Count = 8;
+        public const int AlphaNum = 0, AlphaDen = 1, Rz = 2, RzNew = 3, Rz0 = 4, Beta = 5, Iterations = 6, Done = 7, Count = 8;
 
         /// <summary>Coherence length l_ij (rad) of the edge between i and j.</summary>
         public static float Coherence(float cfa, float cfb, float agea, float ageb, float Da, float Db, in MeshParams M)
@@ -126,24 +127,45 @@ namespace PlanetGen.Tectonics.MeshSim
         }
     }
 
-    /// <summary>Ap = (A + K) p, and the per-vertex terms of p . Ap.</summary>
+    /// <summary>Starts the solve: rz = r . z of the warm start (summed in double, in vertex order), and whether it has
+    /// already converged.</summary>
+    [BurstCompile]
+    public struct MeshSpringStartJob : IJob
+    {
+        public float tolerance;
+        [ReadOnly] public NativeArray<float> spart;
+        public NativeArray<double> scalars;
+
+        public void Execute()
+        {
+            double rz = 0;
+            for (int i = 0; i < spart.Length; i++) rz += spart[i];
+            scalars[MeshSpring.Rz] = rz;
+            scalars[MeshSpring.Rz0] = rz;
+            scalars[MeshSpring.Iterations] = 0;
+            scalars[MeshSpring.Done] = rz > (double)(tolerance * tolerance) * rz ? 0 : 1;
+        }
+    }
+
+    /// <summary>Ap = (A + K) p, and the per-vertex terms of p . Ap. The one-ring sweep, the expensive part of an
+    /// iteration, so it runs in parallel. Returns at once after convergence.</summary>
     [BurstCompile]
     public struct MeshSpringApplyJob : IJobParallelFor
     {
-        public MeshParams M;
         [ReadOnly] public NativeArray<int> V, O, vc;
         [ReadOnly] public NativeArray<byte> alive;
         [ReadOnly] public NativeArray<float3> pos, sp;
         [ReadOnly] public NativeArray<float> area, kc;
+        [ReadOnly] public NativeArray<double> scalars;
         [WriteOnly] public NativeArray<float3> sAp;
         [WriteOnly] public NativeArray<float> spart;
 
         public void Execute(int i)
         {
+            if (scalars[MeshSpring.Done] != 0) return;
             if (alive[i] == 0) { spart[i] = 0f; return; }
             float3 pi = pos[i], p = sp[i];
-            float ai = area[i];
-            float3 Ap = p * ai;
+            float3 Ap = p * area[i];
             int c0 = vc[i], c = c0, n = 0;
             do
             {
@@ -162,74 +184,48 @@ namespace PlanetGen.Tectonics.MeshSim
         }
     }
 
-    /// <summary>Serial reduction of the per-vertex partial sums into one of the CG scalars.</summary>
+    /// <summary>The rest of a CG iteration, serial (light O(V) work; one job instead of five):
+    /// alpha = rz / p.Ap, x += alpha p, r -= alpha Ap, z = r / diag, beta = rz_new / rz, p = z + beta p.
+    /// Dot products are summed in double, in vertex order. Sets Done once rz falls below tolerance^2 * rz0: from there
+    /// alpha would be 0 and further iterations could not change x, so they are skipped.</summary>
     [BurstCompile]
-    public struct MeshSpringReduceJob : IJob
+    public struct MeshSpringIterateJob : IJob
     {
-        public int slot;
-        [ReadOnly] public NativeArray<float> spart;
+        public float tolerance;
+        [ReadOnly] public NativeArray<byte> alive;
+        [ReadOnly] public NativeArray<float3> sAp;
+        [ReadOnly] public NativeArray<float> sdiag, spart;
+        public NativeArray<float3> sx, sr, sz, sp;
         public NativeArray<double> scalars;
 
         public void Execute()
         {
-            double s = 0;
-            for (int i = 0; i < spart.Length; i++) s += spart[i];
-            scalars[slot] = s;
-            if (slot == MeshSpring.Rz && scalars[MeshSpring.Rz0] <= 0.0) scalars[MeshSpring.Rz0] = s;   // first residual
-        }
-    }
-
-    /// <summary>x += alpha p, r -= alpha Ap, z = r / diag; per-vertex r . z for the next beta.
-    /// alpha = 0 once the residual has fallen below tolerance, so extra iterations are no-ops.</summary>
-    [BurstCompile]
-    public struct MeshSpringUpdateJob : IJobParallelFor
-    {
-        public float tolerance;
-        [ReadOnly] public NativeArray<byte> alive;
-        [ReadOnly] public NativeArray<double> scalars;
-        [ReadOnly] public NativeArray<float3> sp, sAp;
-        [ReadOnly] public NativeArray<float> sdiag;
-        public NativeArray<float3> sx, sr;
-        [WriteOnly] public NativeArray<float3> sz;
-        [WriteOnly] public NativeArray<float> spart;
-
-        public void Execute(int i)
-        {
-            if (alive[i] == 0) { spart[i] = 0f; return; }
-            double rz = scalars[MeshSpring.Rz], pAp = scalars[MeshSpring.AlphaDen], rz0 = scalars[MeshSpring.Rz0];
-            float alpha = (pAp > 1e-30 && rz > tolerance * tolerance * rz0) ? (float)(rz / pAp) : 0f;
-            float3 x = sx[i] + sp[i] * alpha;
-            float3 r = sr[i] - sAp[i] * alpha;
-            float3 z = r / sdiag[i];
-            sx[i] = x; sr[i] = r; sz[i] = z;
-            spart[i] = math.dot(r, z);
-        }
-    }
-
-    /// <summary>beta = rz_new / rz, p = z + beta p. Then rz = rz_new (done by the next reduce).</summary>
-    [BurstCompile]
-    public struct MeshSpringDirectionJob : IJobParallelFor
-    {
-        [ReadOnly] public NativeArray<byte> alive;
-        [ReadOnly] public NativeArray<double> scalars;
-        [ReadOnly] public NativeArray<float3> sz;
-        public NativeArray<float3> sp;
-
-        public void Execute(int i)
-        {
-            if (alive[i] == 0) return;
-            double rz = scalars[MeshSpring.Rz], rzNew = scalars[MeshSpring.RzNew];
+            if (scalars[MeshSpring.Done] != 0) return;
+            int n = alive.Length;
+            double rz = scalars[MeshSpring.Rz];
+            double pAp = 0;
+            for (int i = 0; i < n; i++) pAp += spart[i];
+            float alpha = pAp > 1e-30 ? (float)(rz / pAp) : 0f;
+            double rzNew = 0;
+            for (int i = 0; i < n; i++)
+            {
+                float part = 0f;
+                if (alive[i] != 0)
+                {
+                    float3 r = sr[i] - sAp[i] * alpha;
+                    float3 z = r / sdiag[i];
+                    sx[i] = sx[i] + sp[i] * alpha; sr[i] = r; sz[i] = z;
+                    part = math.dot(r, z);
+                }
+                rzNew += part;
+            }
             float beta = rz > 1e-30 ? (float)(rzNew / rz) : 0f;
-            sp[i] = sz[i] + sp[i] * beta;
+            for (int i = 0; i < n; i++)
+                if (alive[i] != 0) sp[i] = sz[i] + sp[i] * beta;
+            scalars[MeshSpring.Rz] = rzNew;
+            scalars[MeshSpring.Iterations] += 1;
+            if (!(rzNew > (double)(tolerance * tolerance) * scalars[MeshSpring.Rz0])) scalars[MeshSpring.Done] = 1;
         }
-    }
-
-    /// <summary>Moves rz_new into rz between iterations (serial, trivial).</summary>
-    [BurstCompile]
-    public struct MeshSpringShiftJob : IJob
-    {
-        public NativeArray<double> scalars;
-        public void Execute() { scalars[MeshSpring.Rz] = scalars[MeshSpring.RzNew]; }
     }
 
     /// <summary>Writes the solved velocity into velNext and the spring stress into tension.</summary>
@@ -274,7 +270,7 @@ namespace PlanetGen.Tectonics.MeshSim
     public static class MeshSpringSchedule
     {
         /// <summary>Chains the CG solve after dep. Result in velNext (target velocities with crustal strength applied)
-        /// and tension (spring stress). iterations = fixed count; converged iterations do nothing.</summary>
+        /// and tension (spring stress). iterations = maximum count; the solve stops once converged.</summary>
         public static JobHandle Schedule(SphereMeshState s, in MeshParams M, int iterations, float tolerance, JobHandle dep)
         {
             int cap = s.VCap;
@@ -286,23 +282,19 @@ namespace PlanetGen.Tectonics.MeshSim
                 sb = s.sb, sr = s.sr, sz = s.sz, sp = s.sp, sdiag = s.sdiag, spart = s.spart, kc = s.kc, lc = s.lc
             }.Schedule(cap, 128, h);
             h = new MeshSpringInitXJob { alive = s.alive, pos = s.pos, vel = s.vel, sx = s.sx }.Schedule(cap, 512, h);
-            h = new MeshSpringReduceJob { slot = MeshSpring.Rz, spart = s.spart, scalars = s.springScalars }.Schedule(h);
+            h = new MeshSpringStartJob { tolerance = tolerance, spart = s.spart, scalars = s.springScalars }.Schedule(h);
             for (int it = 0; it < iterations; it++)
             {
                 h = new MeshSpringApplyJob
                 {
-                    M = M, V = s.V, O = s.O, vc = s.vc, alive = s.alive, pos = s.pos, sp = s.sp,
-                    area = s.area, kc = s.kc, sAp = s.sAp, spart = s.spart
+                    V = s.V, O = s.O, vc = s.vc, alive = s.alive, pos = s.pos, sp = s.sp, area = s.area, kc = s.kc,
+                    scalars = s.springScalars, sAp = s.sAp, spart = s.spart
                 }.Schedule(cap, 128, h);
-                h = new MeshSpringReduceJob { slot = MeshSpring.AlphaDen, spart = s.spart, scalars = s.springScalars }.Schedule(h);
-                h = new MeshSpringUpdateJob
+                h = new MeshSpringIterateJob
                 {
-                    tolerance = tolerance, alive = s.alive, scalars = s.springScalars, sp = s.sp, sAp = s.sAp, sdiag = s.sdiag,
-                    sx = s.sx, sr = s.sr, sz = s.sz, spart = s.spart
-                }.Schedule(cap, 512, h);
-                h = new MeshSpringReduceJob { slot = MeshSpring.RzNew, spart = s.spart, scalars = s.springScalars }.Schedule(h);
-                h = new MeshSpringDirectionJob { alive = s.alive, scalars = s.springScalars, sz = s.sz, sp = s.sp }.Schedule(cap, 512, h);
-                h = new MeshSpringShiftJob { scalars = s.springScalars }.Schedule(h);
+                    tolerance = tolerance, alive = s.alive, sAp = s.sAp, sdiag = s.sdiag, spart = s.spart,
+                    sx = s.sx, sr = s.sr, sz = s.sz, sp = s.sp, scalars = s.springScalars
+                }.Schedule(h);
             }
             h = new MeshSpringFinishJob
             {

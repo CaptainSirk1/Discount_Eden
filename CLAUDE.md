@@ -119,6 +119,7 @@ Current procedure (no automated tests exist yet; Test Framework is installed but
 
 All are on `PlanetTectonicsMesh` and its custom inspector (`PlanetTectonicsMeshEditor.cs`):
 - **Simulation controls:** Animate/Restart, Pause/Resume, Step, Finish, Generate (instant), Validate, Clear. There is also a progress bar and live tuning of parameters mid-run.
+- **Timeline:** a visual replay of every step plus simulation checkpoints. Scrub, step, and play at 1×/2×/4× from the inspector, and rewind the simulation to any shown frame (`PlanetReplay.cs`, `MeshCheckpoints.cs`, see `Docs/Tectonics/TECTONICS.md`).
 - **Topology validator:** the `Validate` button, plus `validateEveryBatch`, which pauses on the first error. Results are logged with the `[TectonicsMesh]` prefix.
 - **Inspector diagnostics:** vertex/triangle counts, capacity, split/collapse/flip rates, edge-length range, inverted triangles, capacity hits, and global thermal age.
 - **Material ledger:** crust volume vs. expected volume, with a numerical residual (highlighted when it exceeds 1e-4) and source/sink breakdown.

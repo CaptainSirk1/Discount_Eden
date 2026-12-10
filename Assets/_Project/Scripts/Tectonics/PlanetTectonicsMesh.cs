@@ -17,6 +17,9 @@ namespace PlanetGen.Tectonics.MeshSim
     /// All stepping goes through <see cref="MeshRun"/>, the same code the headless harness runs. Inspector fields
     /// carry the names of <see cref="MeshSettings"/> and take their defaults from <see cref="MeshSettings.D"/>.
     /// </summary>
+    /// <summary>Replay speed as a multiple of the speed the simulation ran at.</summary>
+    public enum ReplaySpeed { X1 = 1, X2 = 2, X4 = 4 }
+
     [ExecuteAlways]
     public class PlanetTectonicsMesh : MonoBehaviour
     {
@@ -70,11 +73,26 @@ namespace PlanetGen.Tectonics.MeshSim
         [Range(0.05f, 0.5f)] public float maxStepFraction = D.maxStepFraction;
 
         [Header("Animation")]
+        [Tooltip("With Run Ahead off: simulated Myr per second the animation is paced to.")]
         public float animMyrPerSecond = 100f;
+        [Tooltip("On: Animate simulates as fast as it can. Off: the simulation is paced to animMyrPerSecond.")]
+        public bool runAhead = true;
         [Range(1, 64)] public int maxStepsPerFrame = 8;
         [Tooltip("Push inspector changes into the running simulation. Resolution, seed, step size and initial crust only take effect on restart.")]
         public bool liveTuning = true;
         public bool animateOnPlay = false;
+
+        [Header("Timeline")]
+        [Tooltip("Record the planet as drawn at every step (replay) and the simulation state at intervals (checkpoints), so the run can be replayed, scrubbed and rewound to any step. Costs a redraw per step while simulating.")]
+        public bool recordTimeline = true;
+        [Tooltip("Replay speed, as a multiple of the speed the simulation ran at.")]
+        public ReplaySpeed replaySpeed = ReplaySpeed.X1;
+        [Tooltip("Memory for the replay, MB (~200 KB per frame for a 40k-vertex Natural view). When the rest of the run would not fit, frames are recorded every few steps instead of every step.")]
+        [Min(16)] public int replayBudgetMB = 768;
+        [Tooltip("Simulated Myr between checkpoints (takes effect on restart). Rewinding re-simulates from the nearest earlier one: shorter waits, more memory.")]
+        [Min(1f)] public float checkpointIntervalMyr = 50f;
+        [Tooltip("Memory for checkpoints, MB (~5.5 MB each at 20k vertices). Past it every other checkpoint is dropped and the interval doubles.")]
+        [Min(16)] public int checkpointBudgetMB = 512;
 
         [Header("Preview Mesh")]
         [Tooltip("Display radius of the preview mesh and gizmos, in scene units. Display only: the simulation uses physicalRadiusKm.")]
@@ -371,6 +389,20 @@ namespace PlanetGen.Tectonics.MeshSim
 
         PlanetPoint[] _live; int _liveCount;
 
+        // ---- timeline (PlanetReplay.cs, MeshCheckpoints.cs) ----
+        readonly PlanetReplayTrack _replay = new PlanetReplayTrack();
+        readonly MeshCheckpointStore _checkpoints = new MeshCheckpointStore();
+        readonly MeshSettingsLog _settingsLog = new MeshSettingsLog();
+        int _replayFrame = -1;         // replay frame on display; -1 = the live view
+        float _headMyr;                // playback head
+        bool _follow = true;           // head follows the simulation
+        bool _replayPlaying;
+        int _completedStep;            // StepIndex advances when steps are scheduled; this when they have completed
+        int _resimTarget = -1, _resimFrom;   // rewinding: re-simulating from a checkpoint to this step
+        double _simWallSeconds; int _simWallSteps;   // how fast the simulation ran: the 1x replay speed
+        MeshRenderer _displayRenderer; // set by another view that draws the planet (Surface)
+        GameObject _replayGO; MeshRenderer _replayRenderer; Mesh _replayMesh; MaterialPropertyBlock _replayMpb;
+
         // ---- flat map (equirectangular, built from the preview colours; see MeshMapJob) ----
         public const int MapWidth = 1024, MapHeight = 512;
         const float MapRequestTimeout = 2f;   // seconds: the map stops updating once nobody has asked for it this long
@@ -383,6 +415,82 @@ namespace PlanetGen.Tectonics.MeshSim
 
         /// <summary>Redraw the preview (and map) on the next tick, e.g. after changing debugView from code.</summary>
         public void MarkPreviewDirty() => _previewDirty = true;
+
+        // ---- timeline. Diagnostics, Points and ExportMesh always describe the simulation, not the replay. ----
+        /// <summary>Simulated time of the last completed step (the newest state that can be shown).</summary>
+        public float CompletedTimeMyr => _completedStep * LastStepMyr;
+        /// <summary>True while a replay frame is shown instead of the live view.</summary>
+        public bool IsReplaying => _replayFrame >= 0;
+        /// <summary>Simulated time of what the view shows.</summary>
+        public float DisplayTimeMyr => IsReplaying ? _replay.TimeAt(_replayFrame) : CompletedTimeMyr;
+        public bool IsReplayPlaying => _replayPlaying;
+        public int ReplayFrameCount => _replay.Count;
+        public long ReplayBytes => _replay.Bytes;
+        public int ReplayStride => _replay.Stride;
+        public float ReplayStartMyr => _replay.Count > 0 ? _replay.TimeAt(0) : 0f;
+        public int CheckpointCount => _checkpoints.Count;
+        public long CheckpointBytes => _checkpoints.Bytes;
+        public float CheckpointIntervalMyr => _checkpoints.IntervalMyr;
+        /// <summary>The 1x replay speed: the average rate the simulation ran at (animMyrPerSecond until measured).</summary>
+        public float BaseReplayMyrPerSecond => _simWallSeconds > 0.25 && _simWallSteps > 0
+            ? (float)(_simWallSteps * LastStepMyr / _simWallSeconds) : animMyrPerSecond;
+        public float ReplayMyrPerSecond => BaseReplayMyrPerSecond * (int)replaySpeed;
+        /// <summary>True while rewinding: re-simulating from a checkpoint to the chosen step.</summary>
+        public bool IsRewinding => _resimTarget >= 0;
+        public float RewindProgress => IsRewinding ? Mathf.Clamp01((StepIndex - _resimFrom) / (float)Mathf.Max(1, _resimTarget - _resimFrom)) : 1f;
+        public float RewindTargetMyr => IsRewinding ? _resimTarget * LastStepMyr : CompletedTimeMyr;
+
+        /// <summary>Shows the newest replay frame at or before the time (the live view at or past the simulation).</summary>
+        public void SeekReplay(float timeMyr)
+        {
+            if (!HasSimulation || IsRewinding) return;
+            _headMyr = Mathf.Clamp(timeMyr, ReplayStartMyr, CompletedTimeMyr);
+            _follow = _headMyr >= CompletedTimeMyr - 1e-3f;
+            _lastTick = Time.realtimeSinceStartup;
+            if (UpdateDisplay()) RepaintViews();
+        }
+
+        /// <summary>Moves to the previous (-1) or next (+1) replay frame; past the newest one, to the live view.</summary>
+        public void StepReplay(int direction)
+        {
+            if (!HasSimulation || IsRewinding || _replay.Count == 0) return;
+            _replayPlaying = false;
+            int i = _replayFrame;
+            if (i < 0) i = _replay.TimeAt(_replay.Count - 1) >= CompletedTimeMyr - 1e-3f ? _replay.Count - 1 : _replay.Count;
+            int target = i + (direction < 0 ? -1 : 1);
+            if (target >= _replay.Count) { SeekReplay(CompletedTimeMyr); return; }
+            SeekReplay(_replay.TimeAt(Mathf.Max(0, target)));
+        }
+
+        /// <summary>Plays the replay at ReplayMyrPerSecond; from the start if it is at the end and nothing is simulating.</summary>
+        public void PlayReplay()
+        {
+            if (!HasSimulation || IsRewinding) return;
+            if (_follow && !_playing && _replay.Count > 0) SeekReplay(ReplayStartMyr);
+            _replayPlaying = true;
+            _lastTick = Time.realtimeSinceStartup;
+        }
+
+        public void PauseReplay() => _replayPlaying = false;
+
+        /// <summary>Rewinds the simulation to the replay frame on display: restores the nearest earlier checkpoint and
+        /// re-simulates to that step (over the next ticks), with the settings logged for those steps. Everything recorded
+        /// after it is discarded; Resume then continues from there with the current settings.</summary>
+        public void RewindToShownFrame()
+        {
+            if (!IsReplaying || IsRewinding) return;
+            RewindTo(_replay.StepAt(_replayFrame));
+        }
+
+        /// <summary>Another view drawing the planet (the Surface view) registers its renderer here, so it is recorded in
+        /// the replay and hidden while a replay frame is shown. Pass null when it stops drawing.</summary>
+        public void SetDisplayRenderer(MeshRenderer r)
+        {
+            if (_displayRenderer == r) { ApplyRendererVisibility(); return; }
+            if (_displayRenderer != null) _displayRenderer.forceRenderingOff = false;
+            _displayRenderer = r;
+            ApplyRendererVisibility();
+        }
 
         // ---- consumer API for downstream systems (Surface). Experimental contract, see SURFACE_COMPOSITION.md ----
         /// <summary>Raised on the main thread after the preview mesh was refreshed from the simulation state (every
@@ -463,28 +571,33 @@ namespace PlanetGen.Tectonics.MeshSim
             _playing = true; _accum = 0f; _lastTick = Time.realtimeSinceStartup;
         }
 
-        public void Pause() { _playing = false; if (HasSimulation) PublishPoints(); }
+        public void Pause() { _playing = false; _replayPlaying = false; if (HasSimulation && !IsRewinding) PublishPoints(); }
 
         public void Resume()
         {
             if (!HasSimulation) { StartAnimation(); return; }
-            if (IsFinished) return;
+            if (IsRewinding) return;
+            if (IsFinished) { PlayReplay(); return; }
+            ShowLive();
             _playing = true; _accum = 0f; _lastTick = Time.realtimeSinceStartup;
         }
 
         public void StepOnce()
         {
             if (!HasSimulation) BeginSimulation();
-            _playing = false;
+            if (IsRewinding) return;
+            _playing = false; _replayPlaying = false;
             CompleteJobs();
+            ShowLive();
             if (liveTuning) RefreshTunables();
+            _settingsLog.Record(StepIndex, _run.Settings);
             _handle = SchedulePreview(_run.ScheduleSteps(1, default));
             _jobsInFlight = true;
             PublishPoints();
         }
 
         [ContextMenu("Finish Now")]
-        public void FinishNow() { if (!HasSimulation) { Generate(); return; } RunToEnd(); }
+        public void FinishNow() { if (!HasSimulation) { Generate(); return; } if (!IsRewinding) RunToEnd(); }
 
         [ContextMenu("Clear")]
         public void Clear()
@@ -556,19 +669,26 @@ namespace PlanetGen.Tectonics.MeshSim
             float wall = Mathf.Clamp(now - _lastTick, 0f, 0.1f);
             _lastTick = now;
             if (!HasSimulation) return;
+            if (_playing) _simWallSeconds += wall;
+            AdvanceHead(wall);
 
             if (_jobsInFlight && !_handle.IsCompleted)
             {
                 _stepBudget = Mathf.Max(1f, _stepBudget * 0.7f);
                 if (_playing) _rateTime += wall;
+                // the replay can be played while the simulation works
+                if (UpdateDisplay()) RepaintViews();
                 return;
             }
+
+            if (IsRewinding) { TickRewind(); return; }
 
             bool hadBatch = _jobsInFlight && _batchSteps > 0;
             bool uploaded = CompleteJobs();
             if (hadBatch)
             {
                 _rateSteps += _batchSteps;
+                _simWallSteps += _batchSteps;
                 _batchSteps = 0;
                 _stepBudget = Mathf.Min(maxStepsPerFrame, _stepBudget + 0.25f);
             }
@@ -599,12 +719,22 @@ namespace PlanetGen.Tectonics.MeshSim
                 else
                 {
                     int cap = Mathf.Clamp((int)_stepBudget, 1, maxStepsPerFrame);
-                    _accum += wall * Mathf.Max(0f, animMyrPerSecond) / LastStepMyr;
-                    int n = Mathf.Min((int)_accum, Mathf.Min(cap, remaining));
-                    _accum = Mathf.Min(_accum - n, cap);
+                    int n;
+                    if (runAhead) n = Mathf.Min(cap, remaining);
+                    else
+                    {
+                        _accum += wall * Mathf.Max(0f, animMyrPerSecond) / LastStepMyr;
+                        n = Mathf.Min((int)_accum, Mathf.Min(cap, remaining));
+                        _accum = Mathf.Min(_accum - n, cap);
+                    }
+                    if (n > 0 && recordTimeline) n = Mathf.Min(n, _replay.StepsUntilDue(StepIndex));   // batches end on replay frames
                     if (n > 0)
                     {
-                        _handle = SchedulePreview(_run.ScheduleSteps(n, default));
+                        _settingsLog.Record(StepIndex, _run.Settings);
+                        var steps = _run.ScheduleSteps(n, default);
+                        // redraw for the live view, or (while a replay frame is shown) only when a frame is to be recorded
+                        bool redraw = !IsReplaying || (recordTimeline && _replay.Due(StepIndex));
+                        _handle = redraw ? SchedulePreview(steps) : steps;
                         _batchSteps = n;
                         _jobsInFlight = true;
                         JobHandle.ScheduleBatchedJobs();
@@ -612,6 +742,7 @@ namespace PlanetGen.Tectonics.MeshSim
                     }
                 }
             }
+            uploaded |= UpdateDisplay();
             if (!_jobsInFlight && _previewDirty)
             {
                 if (liveTuning) RefreshTunables();
@@ -639,6 +770,12 @@ namespace PlanetGen.Tectonics.MeshSim
             SplitsPerMyr = CollapsesPerMyr = FlipsPerMyr = 0f;
             _batchSteps = 0; _playing = false; _finishPending = false;
             _history.Clear(); _lastHistoryMyr = -1e9f;
+            _completedStep = 0; _headMyr = 0f; _follow = true; _replayPlaying = false;
+            _simWallSeconds = 0; _simWallSteps = 0;
+            _checkpoints.Reset(checkpointIntervalMyr);
+            _settingsLog.Clear();
+            _settingsLog.Record(0, _run.Settings);
+            CaptureCheckpointIfDue();
             ReadCounters();
             RefreshDiagnostics();
             _batchesSinceDiag = 0;
@@ -691,16 +828,41 @@ namespace PlanetGen.Tectonics.MeshSim
         void RunToEnd()
         {
             CompleteJobs();
-            _playing = false;
+            _playing = false; _replayPlaying = false;
+            ShowLive();
             if (liveTuning) RefreshTunables();
-            // in chunks, so the diagnostics history gets filled on the way
+            // in chunks, so the diagnostics history gets filled on the way; with recording, a redraw per replay frame
             int chunk = Mathf.Max(1, Mathf.CeilToInt(Mathf.Max(historyIntervalMyr, LastStepMyr) / LastStepMyr));
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            int step0 = StepIndex;
+            if (recordTimeline && _replay.Due(StepIndex) && _mesh != null)
+            {
+                // the starting state is a frame too
+                _handle = SchedulePreview(default);
+                _jobsInFlight = true;
+                CompleteJobs();
+            }
             while (StepIndex < TotalSteps)
             {
                 int n = Mathf.Min(chunk, TotalSteps - StepIndex);
-                _run.ScheduleSteps(n, default).Complete();
+                if (recordTimeline) n = Mathf.Min(n, _replay.StepsUntilDue(StepIndex));
+                _settingsLog.Record(StepIndex, _run.Settings);
+                var steps = _run.ScheduleSteps(n, default);
+                if (recordTimeline && _replay.Due(StepIndex) && _mesh != null)
+                {
+                    _handle = SchedulePreview(steps);
+                    _jobsInFlight = true;
+                    CompleteJobs();   // uploads, notifies the views, records the replay frame and any checkpoint
+                }
+                else
+                {
+                    steps.Complete();
+                    _completedStep = StepIndex;
+                    CaptureCheckpointIfDue();
+                }
                 SampleHistory(true);
             }
+            _simWallSeconds += sw.Elapsed.TotalSeconds; _simWallSteps += StepIndex - step0;
             _handle = SchedulePreview(default);
             _jobsInFlight = true;
             JobHandle.ScheduleBatchedJobs();
@@ -750,26 +912,18 @@ namespace PlanetGen.Tectonics.MeshSim
             if (!_jobsInFlight) return false;
             _handle.Complete();
             _jobsInFlight = false;
+            if (HasSimulation) _completedStep = StepIndex;
 
             bool uploaded = false;
             if (_previewPending)
             {
                 _previewPending = false;
-                if (_mesh != null && _verts.IsCreated)
-                {
-                    const MeshUpdateFlags f = MeshUpdateFlags.DontRecalculateBounds | MeshUpdateFlags.DontValidateIndices;
-                    _mesh.SetVertices(_verts, 0, _verts.Length, f);
-                    _mesh.SetColors(_colors, 0, _colors.Length, f);
-                    _mesh.SetIndices(_triIdx, MeshTopology.Triangles, 0, false);
-                    if (showWireframe) { _mesh.SetIndices(_lineIdx, MeshTopology.Lines, 1, false); _linesUploaded = true; }
-                    uploaded = true;
-                    if (MapWanted && HasSimulation) UpdateMap();
-                }
+                uploaded = UploadPreview();
             }
-            if (uploaded && HasSimulation) PreviewUploaded?.Invoke(this);
 
             if (HasSimulation)
             {
+                CaptureCheckpointIfDue();
                 ReadCounters();
                 ConvectionPoints = _run.State.conv.ToArray();
                 if (++_batchesSinceDiag >= diagnosticsInterval)
@@ -791,9 +945,14 @@ namespace PlanetGen.Tectonics.MeshSim
         void DisposeSimulation()
         {
             if (_jobsInFlight) { _handle.Complete(); _jobsInFlight = false; _previewPending = false; }
-            _playing = false; _finishPending = false;
+            _playing = false; _finishPending = false; _replayPlaying = false;
             _run?.Dispose();
             _run = null;
+            _replay.Dispose();
+            _checkpoints.Reset(checkpointIntervalMyr);
+            _settingsLog.Clear();
+            _replayFrame = -1; _follow = true; _completedStep = 0; _resimTarget = -1;
+            ApplyRendererVisibility();
         }
 
         void LogRun(string verb)
@@ -806,6 +965,175 @@ namespace PlanetGen.Tectonics.MeshSim
                       $"edges {MinEdgeRatio:F2}-{MaxEdgeRatio:F2} x target, {InvertedTriangles} inverted. " +
                       $"Crust {d.crustVolume / 1e9f:F3} (residual {d.residual / 1e9f:E2}) 10⁹ km³, continents {d.continentalAreaFrac * 100f:F1}%, " +
                       $"felsic {d.felsicVolume / 1e9f:F3}. {ms} ms", this);
+        }
+
+        // ================================================================== timeline
+        /// <summary>Records a checkpoint if one is due. Call only with no simulation jobs in flight.</summary>
+        void CaptureCheckpointIfDue()
+        {
+            if (!recordTimeline || !HasSimulation || !_checkpoints.Due(CurrentTimeMyr, LastStepMyr)) return;
+            _checkpoints.Add(MeshCheckpoint.Capture(_run), (long)Mathf.Max(16, checkpointBudgetMB) * 1024 * 1024);
+        }
+
+        /// <summary>Records the planet as drawn now, if a replay frame is due (after the views have redrawn).</summary>
+        void RecordReplayFrame()
+        {
+            if (!recordTimeline || !HasSimulation || IsRewinding || _jobsInFlight || !_replay.Due(StepIndex)) return;
+            Mesh mesh = null; Material mat = null;
+            if (_displayRenderer != null && _displayRenderer.enabled && _displayRenderer.gameObject.activeInHierarchy)
+            {
+                var mf = _displayRenderer.GetComponent<MeshFilter>();
+                mesh = mf != null ? mf.sharedMesh : null; mat = _displayRenderer.sharedMaterial;
+            }
+            else if (_previewRenderer != null && !hidePreviewRenderer) { mesh = _mesh; mat = _previewRenderer.sharedMaterial; }
+            if (mesh == null || mat == null) return;
+            _replay.Record(mesh, mat, StepIndex, CurrentTimeMyr, Mathf.Max(0, TotalSteps - StepIndex),
+                (long)Mathf.Max(16, replayBudgetMB) * 1024 * 1024);
+        }
+
+        /// <summary>Moves the playback head: forward at ReplayMyrPerSecond while playing behind the simulation, else
+        /// with the simulation while following it.</summary>
+        void AdvanceHead(float wall)
+        {
+            if (IsRewinding) return;
+            float end = CompletedTimeMyr;
+            if (_replayPlaying && !_follow)
+            {
+                _headMyr += wall * ReplayMyrPerSecond;
+                if (_headMyr >= end)
+                {
+                    _headMyr = end; _follow = true;
+                    if (!_playing) _replayPlaying = false;
+                }
+            }
+            else if (_follow) _headMyr = end;
+        }
+
+        /// <summary>Shows the replay frame under the head, or the live view when following. True if it changed.</summary>
+        bool UpdateDisplay()
+        {
+            if (IsRewinding) return false;
+            int want = (!_follow && _replay.Count > 0) ? Mathf.Max(0, _replay.IndexAt(_headMyr)) : -1;
+            if (want < 0) { bool was = IsReplaying; ShowLive(); return was; }
+            if (want == _replayFrame) return false;
+            ShowReplayFrame(want);
+            return true;
+        }
+
+        void ShowReplayFrame(int i)
+        {
+            if (_replayGO == null)
+            {
+                _replayMesh = new Mesh { name = "Planet Replay", indexFormat = IndexFormat.UInt32, hideFlags = HideFlags.HideAndDontSave };
+                _replayMesh.MarkDynamic();
+                _replayGO = new GameObject("Planet Replay") { hideFlags = HideFlags.HideAndDontSave, layer = gameObject.layer };
+                _replayGO.transform.SetParent(transform, false);
+                _replayGO.AddComponent<MeshFilter>().sharedMesh = _replayMesh;
+                _replayRenderer = _replayGO.AddComponent<MeshRenderer>();
+                _replayRenderer.shadowCastingMode = ShadowCastingMode.Off;
+                _replayRenderer.receiveShadows = false;
+                _replayMpb = new MaterialPropertyBlock();
+            }
+            var mat = _replay.Decode(i, _replayMesh, _replayMpb);
+            if (mat == null) { ShowLive(); return; }
+            _replayRenderer.sharedMaterial = mat;
+            _replayRenderer.SetPropertyBlock(_replayMpb);
+            _replayFrame = i;
+            ApplyRendererVisibility();
+        }
+
+        /// <summary>Back to the live view.</summary>
+        void ShowLive()
+        {
+            _follow = true;
+            _headMyr = CompletedTimeMyr;
+            if (_replayFrame < 0) return;
+            _replayFrame = -1;
+            ApplyRendererVisibility();
+        }
+
+        /// <summary>While a replay frame is shown, the live renderers keep updating (and recording) but are not drawn.</summary>
+        void ApplyRendererVisibility()
+        {
+            bool replay = IsReplaying;
+            if (_replayRenderer != null) _replayRenderer.enabled = replay;
+            if (_previewRenderer != null) _previewRenderer.forceRenderingOff = replay;
+            if (_displayRenderer != null) _displayRenderer.forceRenderingOff = replay;
+        }
+
+        void DestroyReplayObject()
+        {
+            SafeDestroy(_replayGO); _replayGO = null; _replayRenderer = null;
+            SafeDestroy(_replayMesh); _replayMesh = null;
+            _replayFrame = -1;
+        }
+
+        void RewindTo(int target)
+        {
+            CompleteJobs();
+            var cp = _checkpoints.AtOrBefore(target);
+            if (cp == null) { Debug.LogWarning("[TectonicsMesh] no checkpoint at or before step " + target, this); return; }
+            _playing = false; _replayPlaying = false; _finishPending = false;
+            cp.RestoreInto(_run);
+            _checkpoints.TruncateAfter(target);
+            _replay.TruncateAfter(target);
+            _settingsLog.TruncateAfter(target);
+            float t = target * LastStepMyr;
+            _history.RemoveAll(d => d.timeMyr > t + 1e-3f);
+            _lastHistoryMyr = _history.Count > 0 ? _history[_history.Count - 1].timeMyr : -1e9f;
+            _resimFrom = StepIndex; _resimTarget = target;
+            _completedStep = StepIndex;
+            _runTimer = System.Diagnostics.Stopwatch.StartNew();
+            if (_resimTarget <= StepIndex) FinishRewind();
+        }
+
+        /// <summary>One batch of the rewind's re-simulation per tick (no redraws), with the logged settings.</summary>
+        void TickRewind()
+        {
+            CompleteJobs();
+            if (StepIndex >= _resimTarget) { FinishRewind(); return; }
+            if (_settingsLog.TryAt(StepIndex, out var logged)) _run.Settings = logged;
+            int n = Mathf.Min(16, _resimTarget - StepIndex);
+            n = Mathf.Min(n, Mathf.Max(1, _settingsLog.NextChangeAfter(StepIndex) - StepIndex));
+            _handle = _run.ScheduleSteps(n, default);
+            _jobsInFlight = true;
+            JobHandle.ScheduleBatchedJobs();
+            RepaintViews();
+        }
+
+        void FinishRewind()
+        {
+            _resimTarget = -1;
+            _handle = SchedulePreview(default);
+            _jobsInFlight = true;
+            CompleteJobs();
+            ShowLive();
+            PublishPoints();
+            RefreshDiagnostics();
+            LogRun("rewound");
+            RepaintViews();
+        }
+
+        void RepaintViews()
+        {
+#if UNITY_EDITOR
+            if (!Application.isPlaying) UnityEditor.SceneView.RepaintAll();
+#endif
+        }
+
+        /// <summary>Uploads the computed preview buffers to the mesh and notifies listeners.</summary>
+        bool UploadPreview()
+        {
+            if (_mesh == null || !_verts.IsCreated || !HasSimulation) return false;
+            const MeshUpdateFlags f = MeshUpdateFlags.DontRecalculateBounds | MeshUpdateFlags.DontValidateIndices;
+            _mesh.SetVertices(_verts, 0, _verts.Length, f);
+            _mesh.SetColors(_colors, 0, _colors.Length, f);
+            _mesh.SetIndices(_triIdx, MeshTopology.Triangles, 0, false);
+            if (showWireframe) { _mesh.SetIndices(_lineIdx, MeshTopology.Lines, 1, false); _linesUploaded = true; }
+            if (MapWanted) UpdateMap();
+            PreviewUploaded?.Invoke(this);
+            RecordReplayFrame();
+            return true;
         }
 
         // ================================================================== snapshot
@@ -890,6 +1218,7 @@ namespace PlanetGen.Tectonics.MeshSim
                 _previewDirty = true;
             }
             if (_previewRenderer.enabled == hidePreviewRenderer) _previewRenderer.enabled = !hidePreviewRenderer;
+            ApplyRendererVisibility();
         }
 
         void BuildPreview(int vCap, int tCap)
@@ -933,6 +1262,7 @@ namespace PlanetGen.Tectonics.MeshSim
             if (_triIdx.IsCreated) _triIdx.Dispose();
             if (_lineIdx.IsCreated) _lineIdx.Dispose();
             DestroyMap();
+            DestroyReplayObject();
         }
 
         // ================================================================== flat map

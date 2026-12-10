@@ -272,6 +272,7 @@ namespace PlanetGen.Surface
             {
                 _planet.PreviewUploaded -= OnPreviewUploaded;
                 _planet.hidePreviewRenderer = false;
+                _planet.SetDisplayRenderer(null);
             }
             DestroyView();
             DisposeHistory(); _histDirty = true;
@@ -316,7 +317,7 @@ namespace PlanetGen.Surface
 
         void HideView()
         {
-            if (_planet != null) _planet.hidePreviewRenderer = false;
+            if (_planet != null) { _planet.hidePreviewRenderer = false; _planet.SetDisplayRenderer(null); }
             if (_go != null) DestroyView();
         }
 
@@ -424,6 +425,7 @@ namespace PlanetGen.Surface
             _mesh.bounds = new Bounds(Vector3.zero, Vector3.one * (view.previewRadius * 2.2f));
             planet.hidePreviewRenderer = true;
             UpdateMaterial();
+            planet.SetDisplayRenderer(_renderer);   // recorded in the planet's replay, hidden while it replays
             LastUpdateMs = (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000f / System.Diagnostics.Stopwatch.Frequency;
         }
 

@@ -247,7 +247,30 @@ namespace PlanetGen.Tectonics.MeshSim
         {
             var a = new NativeArray<T>(n, Allocator.Persistent, NativeArrayOptions.ClearMemory);
             _dispose.Add(a.Dispose);
+            _bytes.Add(a.Reinterpret<byte>(Unity.Collections.LowLevel.Unsafe.UnsafeUtility.SizeOf<T>()));
             return a;
+        }
+
+        /// <summary>Byte views of every array, in allocation order (the complete state, scratch included).</summary>
+        readonly List<NativeArray<byte>> _bytes = new List<NativeArray<byte>>();
+
+        /// <summary>Size of the complete state in bytes (see <see cref="CopyStateTo"/>).</summary>
+        public long StateBytes { get { long n = 0; foreach (var b in _bytes) n += b.Length; return n; } }
+
+        /// <summary>Copies every array, in allocation order, into dst (length <see cref="StateBytes"/>). With
+        /// <see cref="CopyStateFrom"/>, a checkpoint that a run can resume from bit for bit. Call with no jobs in flight.</summary>
+        public void CopyStateTo(byte[] dst)
+        {
+            int o = 0;
+            foreach (var b in _bytes) { NativeArray<byte>.Copy(b, 0, dst, o, b.Length); o += b.Length; }
+        }
+
+        /// <summary>Restores every array from a copy made by <see cref="CopyStateTo"/> of a state with the same capacities.</summary>
+        public void CopyStateFrom(byte[] src)
+        {
+            if (src.Length != StateBytes) throw new ArgumentException("state size mismatch");
+            int o = 0;
+            foreach (var b in _bytes) { NativeArray<byte>.Copy(src, o, b, 0, b.Length); o += b.Length; }
         }
 
         public SphereMeshState(int vCap, int tCap, int convCount)
@@ -303,6 +326,7 @@ namespace PlanetGen.Tectonics.MeshSim
         {
             foreach (var d in _dispose) d();
             _dispose.Clear();
+            _bytes.Clear();
         }
 
         /// <summary>Planet total crust volume (unit-sphere km). O(V).</summary>
