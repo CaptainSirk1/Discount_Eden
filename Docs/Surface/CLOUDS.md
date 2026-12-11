@@ -384,8 +384,65 @@ PlanetTectonicsMesh.DisplayTimeMyr ───────────────
      - Environment settings changed later do not change the stored maps (only the head is redrawn).
      - Between kept maps the lookup blends, so the geography of a rewound-to time can differ slightly from the exact
        state the run resumes from. It is replaced by the exact map at the first upload after the rewind.
-4. **Circulation and moisture fields** on the GPU (3.2, 3.3), with a debug view of the wind and moisture maps.
-5. **Cloud shell:** flow-map animation, storms, the early overcast deck, toggle.
+4. ✅ **Circulation and moisture fields** on the GPU (Experimental, 2026-12-10). `PlanetClouds.cs` (Surface) and
+   `Shaders/Surface/CloudFields.compute`.
+   - **When it solves:** fields are a pure function of what is shown, solved only when an input changes:
+     - the geography: the two maps around the displayed time, blend weight quantized to 1/8, and the track's version;
+     - the season: solved at 24 points of the year; the two around now are kept and blended (`SeasonBlend`);
+     - settings: day length, tilt, gravity, radius, scale height at the displayed time, and the component's own.
+   - **Kernels** (256 × 128, the geography map's grid):
+     - `Geography`: blends the maps → land height, open-water share, surface temperature, tropical land share per
+       meridian.
+     - `Wind`: cells from Held–Hou, φ_H = 30° · √(g·H / g⊕·H⊕) · (Ω⊕·a⊕)/(Ω·a), with H the scale height at the
+       displayed time and Δθ taken as Earth's (Open). Extra cells per hemisphere = round((90 − φ_H)/φ_H), none above
+       80°. Even cells (Hadley, polar) flow toward the equator and westward, odd ones (Ferrel) poleward and eastward;
+       sin profile across each cell; 7 / 10 / 5 m/s zonal, 2.5 m/s meridional. East–west winds weaken below twice
+       Earth's day length and reverse with tilt > 90°. The pattern shifts with the rainy band, which follows the
+       subsolar latitude by 0.25 over ocean to 0.7 over land (monsoon). Air temperature = map temperature + an
+       equator–pole contrast (45 K, setting) shifted with the season − 6.5 K/km over land.
+     - `Lift`: ascent = −divergence · scale height + wind · land slope (orographic).
+     - `MoistInit` / `MoistStep` (300 iterations, ~2.9 h of weather each at Earth size, so ~36 days): semi-Lagrangian
+       transport along the wind; evaporation from open water toward saturation (Clausius–Clapeyron, 6.9%/K), capped
+       at 6 mm/day by the energy available and reduced over ice; weak land evaporation (0.15, none on a dry planet);
+       removal by ascent (q·w / 2 km vapour scale height), supersaturation, and showers in humid, non-sinking air.
+     - `Finalize`: cloud cover from relative humidity and precipitation, reduced in sinking air, zero without water.
+     - `Visualize`: the debug view.
+   - **API for step 5:** `WindTexture(i)`, `FieldsTexture(i)`, `SeasonBlend`, `HasFields`, `Refresh()`.
+   - **UI:**
+     - "Clouds (visual)" toggle in the planet inspector under the visual spin slider (user request 2026-12-10). It is
+       drawn through `PlanetTectonicsMeshEditor.DrawViewControls`, a static editor hook, so tectonics still does not
+       depend on Surface.
+     - Planet Clouds inspector: Hadley edge, cells per hemisphere, solve count, and a debug view (Wind arrows,
+       Ascent, Humidity, Rain, Clouds, Temperature).
+   - Verified in the scene (seed 5423, ~25k vertices, Generate to 4000 Myr, which also records the track: 376 maps):
+     - Compiles with no errors or warnings.
+     - At 4000 Myr, Earth-like settings: Hadley edge 31.6°, 3 cells. Zonal means show trades, westerlies peaking
+       ~45–50° (6.5–8.4 m/s), polar easterlies. Ascent +1.3–1.8 cm/s at the rainy band and ~60°, −1.8 cm/s in the
+       subtropics, sinking at the poles. Rain 11–16 mm/day in the rainy band, 6–10 in the storm tracks, 1.3–4 in the
+       subtropics, ~0 at the poles; global 8 mm/day (this planet's tropics are ~40–55 °C; Earth 2.7). Cloud cover
+       0.85–0.91 in the rainy band, ~0.3 subtropics, 0.8–0.97 storm tracks; global 0.58 (Earth ≈ 0.67). Continental
+       interiors dry.
+     - At 114 Myr (molten, no ocean): fields computed. Before the dry-planet fix, land "evaporation" gave
+       humidity with no water anywhere.
+     - Same frame, same fields: seeking 2003 → 812 → 2003 Myr gives a bit-identical checksum.
+     - Cost (RTX 5070): a full re-solve (geography + both seasons) 3.7 ms wall time including ~0.5 ms CPU to issue,
+       so ~1.8 ms GPU per season point. It runs on each upload while the run plays, ~8 times per 10 Myr while
+       scrubbing, and once per 1/24 year of weather (~61 s at 6 h/s). Nothing in the tectonics jobs changed.
+   - Tuning changes during verification:
+     - evaporation capped (it scaled with saturation and gave 100 mm/day rain in hot tropics);
+     - showers limited to humid, non-sinking air (subtropics rained 5–6 mm/day);
+     - land friction softened (0.6 → 0.85).
+   - Not yet checked: the inspector UI by eye (toggle placement, debug view), and other planets (slow or fast
+     rotation, high tilt).
+   - Known limitations:
+     - Rain piles up on windward coasts. Onshore wind meets the step from sea to plateau (~1 km over one 2.8° map
+       texel), which gives a realistic 2–4 cm/s of lift concentrated in one texel. Leeward coasts sink.
+     - The fields are banded along latitude. Storms and noise belong to step 5.
+     - Equator–pole contrast and Δθ are fixed (not from pressure, rotation or tilt; Open).
+     - Lower-end GPUs will take several times longer per solve. If needed: fewer iterations with a longer step, or
+       re-solving only the current season point on uploads.
+     - The fields stay allocated while clouds are off (~2 MB); nothing is computed.
+5. **Cloud shell:** flow-map animation, storms, the early overcast deck. The toggle exists since step 4.
 6. **Tuning and verification:**
    - the same displayed frame gives identical clouds after a rewind;
    - costs measured;

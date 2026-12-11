@@ -198,15 +198,20 @@ namespace PlanetGen.Surface
         [System.NonSerialized] PlanetBulkState _bulk; [System.NonSerialized] float3 _bulkKey; [System.NonSerialized] bool _bulkValid;
 
         /// <summary>Atmospheric scale height now (km): the height over which pressure falls by e. Earth ≈ 8.5 km.</summary>
-        public float ScaleHeightKm
+        public float ScaleHeightKm => ScaleHeightKmAt(NowMyr);
+
+        /// <summary>Atmospheric scale height at simulated time t (km), from the climate history.</summary>
+        public float ScaleHeightKmAt(float t)
         {
-            get
-            {
-                var St = ClimateAt(NowMyr, out var a, out _);
-                var c = SimpleClimate.StateAt(St, a.y);
-                return PlanetBulk.ScaleHeightKm(c.tempK, PlanetBulk.MolarMassKgMol(St.atmA, St.atmB, St.dryPressureBar, c.vapourBar), St.gravity);
-            }
+            var St = ClimateAt(t, out var a, out _);
+            var c = SimpleClimate.StateAt(St, a.y);
+            return PlanetBulk.ScaleHeightKm(c.tempK, PlanetBulk.MolarMassKgMol(St.atmA, St.atmB, St.dryPressureBar, c.vapourBar), St.gravity);
         }
+
+        /// <summary>The planet the environment belongs to.</summary>
+        public PlanetTectonicsMesh Planet => _planet;
+        /// <summary>Physical radius of the planet, km (tectonics setting).</summary>
+        public float PhysicalRadiusKm => RadiusKm;
 
         float NowMyr => _planet != null && _planet.HasSimulation ? _planet.CurrentTimeMyr : 0f;
 

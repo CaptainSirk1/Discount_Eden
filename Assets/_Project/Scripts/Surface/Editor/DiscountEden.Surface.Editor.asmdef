@@ -4,6 +4,7 @@
     "references": [
         "DiscountEden.Surface",
         "DiscountEden.Tectonics",
+        "DiscountEden.Tectonics.Editor",
         "Unity.Burst",
         "Unity.Collections",
         "Unity.Mathematics"

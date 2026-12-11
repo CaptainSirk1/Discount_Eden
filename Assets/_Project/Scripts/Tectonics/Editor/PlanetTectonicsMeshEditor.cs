@@ -8,6 +8,13 @@ namespace PlanetGen.Tectonics.MeshSim.EditorTools
     {
         static bool _showLedger = true, _showMechanics = true, _showTrends = true;
 
+        /// <summary>
+        /// Lets view systems that build on the planet (e.g. the Surface cloud overlay) draw their toggles next to the
+        /// playback controls, without the tectonics assembly depending on them. Called inside the Simulation box, under
+        /// the visual spin slider.
+        /// </summary>
+        public static event System.Action<PlanetTectonicsMesh> DrawViewControls;
+
         public override bool RequiresConstantRepaint()
         {
             var t = (PlanetTectonicsMesh)target;
@@ -44,10 +51,11 @@ namespace PlanetGen.Tectonics.MeshSim.EditorTools
                 serializedObject.Update();
                 EditorGUILayout.PropertyField(serializedObject.FindProperty(nameof(PlanetTectonicsMesh.displaySpinTurnsPerSecond)),
                     new GUIContent("Planet spin (visual)",
-                        "How fast the drawn planet turns while the run plays, in turns per second at 1x playback. Purely " +
-                        "visual: not the physical day length (Planet settings), never read by the simulation, and it " +
-                        "rewinds with the timeline. 0 = no spin."));
+                        "How fast the drawn planet turns, in turns per second of real time (also while paused, at any " +
+                        "playback speed). Purely visual: not the physical day length (Planet settings) and never read by " +
+                        "the simulation. 0 = no spin."));
                 serializedObject.ApplyModifiedProperties();
+                DrawViewControls?.Invoke(t);
 
                 Rect r = GUILayoutUtility.GetRect(18, 18, GUILayout.ExpandWidth(true));
                 string label = t.HasSimulation
