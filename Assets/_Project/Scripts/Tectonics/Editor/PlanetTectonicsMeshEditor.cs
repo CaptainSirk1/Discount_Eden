@@ -41,6 +41,13 @@ namespace PlanetGen.Tectonics.MeshSim.EditorTools
                         if (GUILayout.Button("Validate", GUILayout.Width(70))) t.ValidateMesh();
                     if (GUILayout.Button("Clear", GUILayout.Width(60))) t.Clear();
                 }
+                serializedObject.Update();
+                EditorGUILayout.PropertyField(serializedObject.FindProperty(nameof(PlanetTectonicsMesh.displaySpinTurnsPerSecond)),
+                    new GUIContent("Planet spin (visual)",
+                        "How fast the drawn planet turns while the run plays, in turns per second at 1x playback. Purely " +
+                        "visual: not the physical day length (Planet settings), never read by the simulation, and it " +
+                        "rewinds with the timeline. 0 = no spin."));
+                serializedObject.ApplyModifiedProperties();
 
                 Rect r = GUILayoutUtility.GetRect(18, 18, GUILayout.ExpandWidth(true));
                 string label = t.HasSimulation

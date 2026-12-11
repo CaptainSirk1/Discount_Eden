@@ -705,7 +705,9 @@ step, each ~2 ms, where every sweep after the first finds a few dozen flips or c
   triangles.
 - A long edge that could not be split keeps its triangle marked, so it is retried (and counted as a capacity hit)
   exactly as a full sweep would.
-- `MeshStep.ScheduleTopology` allocates and frees the marks (TempJob). Code that builds the job with
+- `MeshStep.ScheduleTopology` allocates and frees the marks (Persistent: TempJob first logged "JobTempAlloc"
+  leak warnings during animation, because a batch of steps can stay in flight for more than 4 frames; fixed
+  2026-12-10). Code that builds the job with
   `MeshStep.Topology` must assign `dirty` itself.
 
 **Why results are unchanged.** `ShouldFlip`, `CanFlip` and `EdgeLen2` read only positions (fixed between edits) and the
@@ -724,6 +726,14 @@ as last time, and evaluation order is unchanged.
 - `MeshStep.DiagFullTopologySweeps` restores full sweeps for A/B checks.
 
 ### Timeline: visual replay and checkpoints (Experimental)
+
+**Added 2026-12-10:** a playback clock and a visual-only planet spin, which belong to the timeline.
+- `PlaybackClock.cs` and `PlanetTectonicsMesh.PlaybackSeconds` / `DisplayRotation` / `DisplayClockChanged`.
+- Inspector: "Planet spin (visual)" under the playback buttons.
+- Neither is read by the simulation; state hashes are unaffected.
+- The spin is a viewport convenience on real time: it ignores pause and playback speed and does not rewind. It is
+  separate from the planet's physical day length.
+- Design and verification: `Docs/Surface/CLOUDS.md` §2.4, §3.4 and step 2.
 
 The design, as agreed with the user on 2026-12-08:
 - A pure visual replay of every step.

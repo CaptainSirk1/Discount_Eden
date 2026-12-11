@@ -129,6 +129,8 @@ namespace PlanetGen.Surface
         /// <summary>Cooling-time multiplier of the future ocean basins relative to the highlands.</summary>
         public float basinCoolingFactor;
         public float radiusKm;
+        /// <summary>Surface gravity, m/s²: the setting clamped to the plausible range (PlanetBulk).</summary>
+        public float gravity;
         public float4 crustA, crustB;     // CrustComposition.Fractions
         public float4 atmA; public float2 atmB;   // AtmosphereComposition.Fractions (dry)
         // Temperatures over time come from ClimateHistoryJob (CO₂ drawdown makes the equilibrium time-dependent).
@@ -206,11 +208,10 @@ namespace PlanetGen.Surface
             return pM100 * math.exp(B * (1f / T100 - 1f / math.min(tempK, CriticalK)));
         }
 
-        /// <summary>Vapour pressure (bar) of the whole water inventory at the surface: weight of the column. Gravity
-        /// assumes Earth's mean density (g ∝ radius).</summary>
-        public static float AllVapourBar(float waterKm3, float radiusKm)
+        /// <summary>Vapour pressure (bar) of the whole water inventory at the surface: weight of the column under the
+        /// planet's surface gravity (m/s²).</summary>
+        public static float AllVapourBar(float waterKm3, float radiusKm, float g)
         {
-            float g = EarthG * radiusKm / EarthRadiusKm;
             float areaM2 = 4f * math.PI * radiusKm * radiusKm * 1e6f;
             return waterKm3 * 1e12f * g / areaM2 * 1e-5f;    // km³ → kg (1e9 m³ × 1000 kg/m³), Pa → bar
         }
@@ -226,7 +227,7 @@ namespace PlanetGen.Surface
         /// <summary>Climate state at temperature T (global), for the given settings.</summary>
         public static ClimateState StateAt(in SurfaceParams S, float tempK)
         {
-            float all = AllVapourBar(S.waterKm3, S.radiusKm);
+            float all = AllVapourBar(S.waterKm3, S.radiusKm, S.gravity);
             bool runaway = AbsorbedFlux(S.starFlux, S.albedo) >= RunawayLimitWm2;
             float w = VapourBar(tempK, all, runaway);
             return new ClimateState
@@ -263,7 +264,7 @@ namespace PlanetGen.Surface
             get
             {
                 var S = new SurfaceParams { waterKm3 = SurfaceParams.EarthOceanKm3, dryPressureBar = 1f, starFlux = 1f,
-                                            albedo = 0.3f, radiusKm = EarthRadiusKm };
+                                            albedo = 0.3f, radiusKm = EarthRadiusKm, gravity = EarthG };
                 AtmosphereComposition.EarlyEarth.Fractions(out S.atmA, out S.atmB);
                 EquilibriumK(S, out var st);
                 return GreenhouseFactor(st.depth);

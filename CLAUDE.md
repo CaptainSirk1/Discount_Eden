@@ -144,6 +144,7 @@ All are on `PlanetTectonicsMesh` and its custom inspector (`PlanetTectonicsMeshE
 - `Docs/Tectonics/TECTONICS.md`: **active** tectonics design notes: Phase 1 plan, evaluation harness and metric definitions, determinism, baselines, open questions.
 - `Docs/Tectonics/GEOLOGICAL_OUTPUT.md`: **draft** geological output contract (fields, units, versioning, reproducibility). Open until approved.
 - `Docs/Surface/SURFACE_COMPOSITION.md`: **draft** proposal for planetary composition, environment settings and the realism ("Natural") view. Open until approved.
+- `Docs/Surface/CLOUDS.md`: **draft** proposal for user-facing planet parameters (gravity, rotation, tilt, atmospheric decay; derived core and magnetic field) and the timeline-tied cloud overlay. Open until approved.
 
 ## Development Practices
 

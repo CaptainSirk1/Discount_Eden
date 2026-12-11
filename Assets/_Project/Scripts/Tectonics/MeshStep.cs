@@ -353,7 +353,9 @@ namespace PlanetGen.Tectonics.MeshSim
         {
             var job = Topology(s, M, relax);
             job.fullSweeps = DiagFullTopologySweeps;
-            job.dirty = new NativeArray<byte>(s.triAlive.Length, Allocator.TempJob);
+            // Persistent, not TempJob: an animated batch of steps can stay in flight longer than TempJob's 4-frame
+            // limit (Unity then logs "JobTempAlloc ... more than the maximum lifespan"). Zeroed on allocation.
+            job.dirty = new NativeArray<byte>(s.triAlive.Length, Allocator.Persistent);
             var h = job.Schedule(dep);
             return job.dirty.Dispose(h);
         }

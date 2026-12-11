@@ -24,9 +24,9 @@ RenderSettings:
   m_AmbientEquatorColor: {r: 0.114, g: 0.125, b: 0.133, a: 1}
   m_AmbientGroundColor: {r: 0.047, g: 0.043, b: 0.035, a: 1}
   m_AmbientIntensity: 1
-  m_AmbientMode: 0
+  m_AmbientMode: 3
   m_SubtractiveShadowColor: {r: 0.42, g: 0.478, b: 0.627, a: 1}
-  m_SkyboxMaterial: {fileID: 10304, guid: 0000000000000000f000000000000000, type: 0}
+  m_SkyboxMaterial: {fileID: 2100000, guid: 4c1ccc7e5e468bb47957a6466202d481, type: 2}
   m_HaloStrength: 0.5
   m_FlareStrength: 1
   m_FlareFadeSpeed: 3
@@ -281,8 +281,8 @@ Camera:
   m_GameObject: {fileID: 1096970788}
   m_Enabled: 1
   serializedVersion: 2
-  m_ClearFlags: 1
-  m_BackGroundColor: {r: 0.19215687, g: 0.3019608, b: 0.4745098, a: 0}
+  m_ClearFlags: 2
+  m_BackGroundColor: {r: 0, g: 0, b: 0, a: 1}
   m_projectionMatrixMode: 1
   m_GateFitMode: 2
   m_FOVAxisMode: 0
@@ -368,7 +368,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 8577b0b5db8f14d47b75e2bd2961c2fd, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::PlanetGen.Tectonics.MeshSim.PlanetTectonicsMesh
-  seed: 5234
+  seed: 5423
   targetVertexCount: 20000
   capacityMultiplier: 2
   meshJitter: 0.15
@@ -398,6 +398,7 @@ MonoBehaviour:
   animateOnPlay: 0
   recordTimeline: 1
   replaySpeed: 4
+  displaySpinTurnsPerSecond: 0.039
   replayBudgetMB: 768
   checkpointIntervalMyr: 50
   checkpointBudgetMB: 512
@@ -424,6 +425,7 @@ MonoBehaviour:
   plateCoherenceRad: 1.5
   oceanicCoherenceFactor: 0.3
   strengthSolveIterations: 60
+  strengthSolveWarmStart: 0
   strengthSolveTolerance: 0.02
   compressiveStressWeight: 0.5
   continentalRigidity: 0.95
@@ -533,6 +535,10 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 630adca380ef85247b1f0e3fd830bb80, type: 3}
   m_Name: 
   m_EditorClassIdentifier: DiscountEden.Surface::PlanetGen.Surface.PlanetEnvironment
+  surfaceGravity: 9.81
+  dayLengthHours: 24
+  axialTiltDeg: 23.44
+  atmosphereLossPercentPerGyr: 2
   waterInventoryEarthOceans: 1
   atmospherePreset: 0
   surfacePressureBar: 1
@@ -567,6 +573,7 @@ MonoBehaviour:
   sun: {fileID: 0}
   naturalMaterial: {fileID: 0}
   ambient: 0.06
+  weatherHoursPerSecond: 6
   emissionExposure: 1
   viewMode: 0
   rockContrast: 0.8

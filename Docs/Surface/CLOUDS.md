@@ -1,0 +1,366 @@
+# Planetary Parameters and Cloud Overlay — Design
+
+Status labels follow CLAUDE.md: **Confirmed** (a requirement), **Decided**, **Experimental**, **Open**. "Proposed"
+marks a recommendation for an item still Open.
+
+**Approved by the user on 2026-12-10**, with two changes, both reflected below:
+- The gravity range follows from size **and composition** (2.3).
+- Clouds run at **timelapse speed**: as fast as they can while staying readable (3.4).
+
+Questions listed as Open in section 6 stay open.
+
+Related: `SURFACE_COMPOSITION.md` (the Surface assembly, `PlanetEnvironment`, the climate stand-in and the Natural
+view, which this builds on). The cloud overlay comes **before** the later moisture/erosion pass, as a visual aid for
+climate.
+
+## 1. Requirements (user, 2026-12-10)
+
+**Planet parameters**
+- Users control what they would actually want to choose. All Confirmed:
+  - planet size;
+  - surface gravity, within a range that depends on the size;
+  - atmospheric thickness;
+  - atmospheric decay (how fast the atmosphere is lost);
+  - rotation speed;
+  - axial tilt.
+- Less visible properties are **derived from** those choices, never set directly (Confirmed): core composition
+  and magnetic field strength.
+- Earth-like defaults, so the physics stays real at the default (Confirmed). Control over the perceived passage of
+  time comes later (Open, not part of this work).
+- Rotation speed during the tectonics run is a slider that need not reflect reality. The true speed is set after
+  the planet is accepted: that phase shows the planet as it really looks, and is where users will fine-tune it
+  (Confirmed). The acceptance phase does not exist yet.
+
+**Clouds**
+- A flat cloud layer over the planet, no volumetrics (Confirmed). Its height above the surface depends on planet
+  size and the resulting atmospheric thickness.
+- It should look like an accelerated atmospheric simulation, if that can be done inexpensively, and look good.
+  Geography should affect the weather where that is efficient (Confirmed).
+- It is visual only. It must not slow the tectonics simulation (Confirmed).
+- It is divorced from the tectonic time scale: no animation speed could match geological time (Confirmed).
+- It stays **tied to the timeline**: skipping the tectonics animation back skips the clouds back too, for visual
+  coherence. The clouds can be toggled on and off independently (Confirmed).
+
+## 2. Planet parameters
+
+### 2.1 User-set (Proposed)
+
+| Setting | Default (Earth) | Where | Notes |
+|---|---|---|---|
+| Planet radius | 6371 km | tectonics `physicalRadiusKm` (exists) | unchanged |
+| Surface gravity | 9.81 m/s² | `PlanetEnvironment` (new) | range limited by radius (2.3) |
+| Surface pressure | 1 bar | `PlanetEnvironment` (exists) | "atmospheric thickness" |
+| Atmospheric decay | Earth-like (≈ none over the run) | `PlanetEnvironment` (new) | stored now; its effect on pressure over time is a later step (Open) |
+| Day length | 24 h | `PlanetEnvironment` (new) | drives the wind bands (section 3.2) |
+| Axial tilt | 23.4° | `PlanetEnvironment` (new) | seasons and the swing of the rainy equatorial band |
+| Displayed spin speed | 0 (off) | `PlanetTectonicsMesh` (new) | viewport convenience only: how fast the drawn planet turns (2.4) |
+
+### 2.2 Derived and shown, not set (Proposed)
+
+- **Bulk density** = 3g / (4πGR).
+- **Core mass fraction** from bulk density, with a two-layer rock + iron model (rock ~3.3–4 g/cm³, iron core
+  ~8–12 g/cm³ compressed). Shown as a readout. Compression at large radius is ignored at first (Open).
+- **Magnetic field strength:** the field needed to hold the atmosphere at the chosen decay rate. A slow decay
+  implies a strong field and a fast decay a weak one, cross-checked against core size and rotation. A large
+  mismatch could be flagged ("this planet would struggle to hold a field this strong"). The exact model is Open; it
+  has no effect until atmosphere loss is modelled.
+- **Atmospheric scale height** H = R·T / (M·g):
+  - R is the gas constant, T the surface temperature from the climate stand-in, M the mean molar mass of the
+    atmosphere's composition.
+  - Earth: ≈ 8.5 km.
+  - It sets the cloud deck's altitude (section 4.3) and feeds the wind model.
+
+### 2.3 Gravity range from size and composition (Decided 2026-12-10, model Experimental)
+
+The planet is modelled as three layers, always in this order:
+1. an iron core;
+2. a rock mantle;
+3. the planet's water inventory (the existing setting) as an outer water/ice shell.
+
+Iron is always inside, so a water-rich planet is light and cannot carry iron near the surface. The user's
+requirement: no ice world with iron on the outside.
+
+**Model:**
+- **Rocky part:** the Zeng et al. (2016) mass–radius fit, R = (1.07 − 0.21·CMF)·M^e, in Earth units.
+  - e = 1/3.7 at or above 1 Earth mass, as published.
+  - e = 1/3.3 below it, because small bodies are less compressed. Fitted here; continuous at 1 M⊕.
+- **Water/ice shell:** added by volume at 1300 kg/m³.
+- **Gravity range:** for the chosen radius and water inventory, the gravity of the lightest plausible planet
+  (core mass fraction 0, no core) to the heaviest (CMF 0.7, Mercury-like).
+- **Derived readouts:** from the gravity the user sets, mass, bulk density, core mass fraction and water mass
+  fraction.
+- **Water that cannot fit:** if the inventory alone would make a planet larger than the chosen radius, the
+  inventory is flagged as impossible for that size.
+
+Check of the model against real bodies (radius from the real mass and core fraction):
+
+| Body | Model radius error |
+|---|---|
+| Earth | +0.2% |
+| Venus | −0.4% |
+| Mars | −2.9% |
+| Mercury | +0.2% |
+| Moon | +3.1% |
+| Ganymede (≈ 45% water) | −0.4% |
+
+Resulting ranges:
+
+| Case | Gravity range |
+|---|---|
+| Earth radius, 1 ocean | 7.9–13.2 m/s² (Earth 9.81 ↔ CMF 0.32, Earth's real value) |
+| Earth radius, 600 oceans | 4.4–6.4 m/s² |
+| Mars radius, 1 ocean | 3.4–5.6 m/s² |
+| Ganymede radius, 50 oceans | 1.4–1.8 m/s² (real 1.43) |
+
+**Use of gravity:**
+- Gravity replaces the "Earth density, g ∝ radius" assumption in `SimpleClimate.AllVapourBar`.
+- The value used is the setting clamped to the plausible range.
+- With the default (9.81 m/s² at Earth radius), results are unchanged.
+
+Not modelled: the crust composition sliders (surface minerals, a negligible share of the bulk), and lighter
+ices or gas envelopes.
+
+### 2.4 Rotation during the run vs after acceptance (Proposed reading of the requirement)
+
+Two separate quantities:
+- **Day length:** the physical value. It always drives the winds, so the circulation pattern is what that planet
+  would really have.
+- **Displayed spin:** how fast the drawn planet visibly turns. Purely a viewport convenience, set freely, on real
+  time. After acceptance the view shows the true day length instead (acceptance phase: Open).
+
+**Spin axis:** the planet's local +Y, which is also the flat map's north.
+
+**Displayed spin (Decided, user 2026-12-10: the planet turns, not the sun; a viewport convenience only):**
+- Wholly separate from the planet's physical rotation (`dayLengthHours`, which drives the winds). Neither one
+  changes the other.
+- Runs on real time only: a steady rate while the simulation runs, is paused, or replays at any speed. Not part of
+  the timeline, so it does not rewind (user request 2026-12-10).
+- Default 0 (off).
+- The drawn planet rotates about +Y. Its drawn children (tectonics preview, replay mesh, Natural view, later the
+  clouds) and the gizmos all get `PlanetTectonicsMesh.DisplayRotation`.
+- The Planet object in the scene never moves. So the scene is not modified every frame, and the flat map and all
+  simulation data stay in the planet's own frame.
+- The spin slider sits in the tectonics inspector's Simulation box, under the playback buttons, labelled "Planet spin
+  (visual)" (user request: easy to find, and clearly visual only).
+
+**Tilt and seasons:** the sun's latitude over the surface follows the season (subsolar latitude). The axis is drawn
+upright; the sun moves north and south over the year instead of the axis nodding toward it. Seen from the planet's
+surface the two are the same.
+
+## 3. Cloud model
+
+### 3.1 Principle: a function of (displayed planet, cloud time) (Proposed)
+
+A cloud animation that integrates step by step cannot be run backwards, and recording it would cost memory. Instead,
+the clouds on screen are a **pure function** of two things:
+1. the geography of the displayed frame;
+2. a cloud time derived from the displayed tectonics time.
+
+The same frame therefore always shows the same clouds. Rewinding, scrubbing or replaying regenerates them exactly,
+with nothing stored but a small geography map per recorded step (section 4.1).
+
+The animation uses the **flow-map** technique:
+- Cloud texture coordinates are carried along a steady wind field for a limited time.
+- Two copies, offset by half a cycle, are cross-faded so the stretching never builds up.
+- Combined with noise that evolves slowly over time, this looks like advected weather but can be evaluated at any
+  time directly.
+
+Storms are swirls whose turning direction follows the Coriolis sign of each hemisphere, placed along the storm
+tracks.
+
+### 3.2 Large-scale circulation from rotation, tilt and gravity (Proposed)
+
+- **Hadley cell extent** follows the Held–Hou scaling, φ_H ∝ √(g·H·Δθ) / (Ω·a), calibrated so Earth gives ~30°.
+  Ω is the rotation rate and a the radius.
+  - Slow rotation: one cell from equator to pole (Venus-like).
+  - Earth: three cells per hemisphere.
+  - Faster rotation: more, narrower bands.
+- **Winds:** easterly trades in the Hadley cell, westerlies in the Ferrel cell, polar easterlies, and jets at the
+  cell edges.
+- **Rainy equatorial band** (the intertropical convergence zone): it follows the subsolar latitude. Its seasonal
+  swing grows with tilt and is larger over land. A year passes on the cloud clock (3.4), so seasons cycle visibly.
+- **Cloud occurrence by latitude:**
+  - dense along the rainy equatorial band;
+  - clear in the subtropical descending zones (the desert belts);
+  - dense along the mid-latitude storm tracks;
+  - patchy toward the poles.
+
+### 3.3 Geography (Proposed, cheap and on the GPU)
+
+All of this is computed on a low-resolution latitude–longitude grid (≈ 256 × 128):
+- **Moisture source:** open ocean, scaled by surface temperature. Land is a weak source.
+- **Moisture transport:** a steady-state solve along the wind, so continental interiors far downwind of the ocean
+  are dry. A few hundred relaxation iterations on the GPU, re-run only when the geography changes.
+- **Orographic lift:** wind blowing up a slope (wind · ∇h > 0) makes cloud and rain on the windward side. The air
+  that crosses is depleted, which gives rain shadows in the lee.
+- **Land/sea contrast:** a slight, monsoon-like shift of the rainy band toward large landmasses in summer.
+
+This is the same circulation and moisture logic the later moisture/erosion pass needs. That pass would run it
+properly, to a settled long-term state, instead of animating it (Open: whether it reuses this code).
+
+### 3.4 Cloud clock (Decided 2026-12-10: timelapse speed)
+
+**Requirement:** clouds move at timelapse speed, as fast as they can while staying readable.
+
+A fixed "weather per Myr" mapping would not give that: the run's Myr per second varies with mesh size and settings.
+So the clock is defined by a **rate in weather time per real second of playback** (`weatherHoursPerSecond`), applied
+to the timeline's **playback clock** (`PlaybackClock`, in the tectonics assembly because it belongs to the timeline):
+- The clock maps simulated time to playback seconds, recorded as the run goes. Each new completed time adds the wall
+  time the simulation actually spent playing since the previous one, so live it runs 1:1 with real time.
+- Where no playing time was measured (single steps), it adds ΔMyr / `BaseReplayMyrPerSecond`.
+- First version used ΔMyr / `BaseReplayMyrPerSecond` throughout. Early steps run faster than the run's average, so
+  the clock ran ahead of real time and the shown clock lagged it by over 3 s. Replaced the same day.
+- **Live:** weather runs at the chosen rate.
+- **Replay:** 1× replay plays at the run's average pace (`BaseReplayMyrPerSecond` = total Myr / total playing time).
+  Over the whole run its duration matches, but weather is faster than live where the run was fast, and slower where
+  it was slow. 2× and 4× run proportionally faster.
+- Rewinding shows exactly the earlier cloud times. Steps re-simulated after a rewind record new ones.
+- **What the shown clock follows:**
+  - while a replay plays: the continuous timeline head;
+  - otherwise: the time of what is shown (a paused replay frame or the newest step).
+
+  So a paused frame looks exactly like the live view after rewinding to it. It advances smoothly toward that target
+  at the playback speed, and snaps on seeks, rewinds and restarts (`PlanetTectonicsMesh.PlaybackSeconds`).
+- **Rate:** "as fast as readable" means the fastest-moving clouds shift only a few pixels per frame at normal zoom.
+  The starting point is a satellite timelapse (roughly a day of weather every few seconds), tuned by eye in step 5.
+  It is a view setting.
+- Clouds freeze while the run or replay is paused (Open: idle drift when paused).
+
+### 3.5 Early atmosphere
+
+- While the climate stand-in reports a steam-dominated atmosphere, cloud cover goes to a full overcast deck. It
+  thins as water condenses, so the oceans emerge from under clouds. This is the 2026-12-07 idea in
+  `SURFACE_COMPOSITION.md` section 6.
+- The inputs already exist: surface temperature and water-vapour share.
+- Above the temperature where the surface glows, the deck shows the glow from below, dimmed.
+
+## 4. Architecture
+
+### 4.1 Data flow (Proposed)
+
+```
+PlanetTectonicsMesh ──PreviewUploaded / TryGetSurfaceView──► PlanetClouds.RecordGeography(step, time)
+  (unchanged)                                                 │  128×64 map: elevation above sea level,
+                                                              │  land/ocean, surface temperature (~24 KB)
+PlanetTectonicsMesh.DisplayTimeMyr ─────────────────────────► │  looked up for the displayed time
+                                                              ▼
+                                            GPU: circulation + moisture fields (on geography change)
+                                                              ▼
+                                            GPU: cloud shell shader, flow-map animation (every frame)
+```
+
+- **New component** `PlanetClouds` in the `DiscountEden.Surface` assembly. It reads `PlanetEnvironment` (settings,
+  climate state, sea level) and the planet. Tectonics is untouched (one-way coupling, decision 11.1 of the surface
+  doc).
+- **Geography track:**
+  - The Surface side keeps its own small track of geography maps, keyed by step and recorded as the run goes.
+  - It is truncated and re-recorded when the run rewinds and branches.
+  - During replay the map for the displayed time is looked up (the nearest earlier one; geography changes slowly).
+  - Why not read geography from the replayed mesh: the Natural view does not displace the mesh (relief is drawn by
+    lighting), so elevation is not reliably in the recorded vertices.
+- **Memory:** ~24 KB per map. One map per replay frame is ~10% of the replay's own ~200 KB per frame. It stays
+  within the existing timeline budget, or records every few frames.
+
+### 4.2 Costs (targets, to be measured)
+
+- **Tectonics:** none. Recording a map runs on the main thread after the preview upload: a few ms when the preview
+  updates, not per step.
+- **GPU:**
+  - field update only when the geography map changes: < 2 ms;
+  - cloud shell per frame: < 1 ms at 1080p.
+- **Memory:** the geography track (4.1) plus a few low-resolution textures.
+
+### 4.3 Rendering (Proposed)
+
+- **Shell:** a sphere mesh at radius × (1 + cloud altitude / radius × an exaggeration factor).
+  - Altitude ≈ 1–2 scale heights, i.e. ~10 km for Earth. At true scale that is ~0.2% of the radius and invisible
+    at display scale, hence an exaggeration slider, as for relief.
+- **Lighting:**
+  - lit by the same sun as the Natural view;
+  - dark on the night side, with a soft terminator;
+  - thick cores are brighter;
+  - thin edges let the surface show through.
+- **Visibility:** drawn over the Natural view and the tectonics debug preview. Toggled independently of both.
+- **Not in the first version (Open):** cloud shadows on the surface, an atmosphere limb glow, clouds on the flat
+  map overlay.
+
+## 5. Steps
+
+1. ✅ **Planet parameters** (Experimental, 2026-12-10).
+   - On `PlanetEnvironment`, header "Planet":
+     - `surfaceGravity` (m/s², clamped to the plausible range);
+     - `dayLengthHours` (24);
+     - `axialTiltDeg` (23.44, 0–180);
+     - `atmosphereLossPercentPerGyr` (2, stored only).
+   - `PlanetBulk.cs`: the bulk model (2.3), scale height, mean molar mass.
+   - `SurfaceParams.gravity` feeds `AllVapourBar`.
+   - Inspector readouts: plausible gravity range, mass and bulk density, core and water mass fractions, escape
+     velocity, scale height now, and a magnetic-field placeholder. Warnings when the gravity is clamped or the
+     water cannot fit.
+   - Verified:
+     - Compiles with no errors.
+     - The default scene planet's gravity is bit-identical to the old `9.81 · R / 6371` at R = 6371 km, so its
+       climate is unchanged.
+     - Earth defaults derive to 0.999 M⊕, 5.51 g/cm³, CMF 0.33 and escape velocity 11.2 km/s.
+     - Scale height of air at 288 K is 8.4 km.
+     - Real gravities fall inside the derived ranges for Mars, Mercury (at the top), the Moon and Ganymede.
+   - Bug fixed 2026-12-10, reported by the user: oceans missing, and a false "water larger than the planet" warning.
+     - Cause: after a script reload, Unity restored the bulk cache's "valid" flag and key (private fields) but not
+       the cached `PlanetBulkState` (not serializable). The climate then used gravity 0, so no water could
+       condense.
+     - Fix: the cache fields are `[NonSerialized]`.
+     - Checked after a reload: gravity 9.81 m/s²; liquid water 85% at 400 Myr and 100% at 600 Myr.
+   - Known limitation: derived core fractions of small bodies are rough (the Moon gives 0.17 against ≈ 0.02),
+     because their model radii are off by up to 3%.
+   - Not tested in the inspector by the user.
+2. ✅ **Playback clock, displayed spin and seasons** (Experimental, 2026-12-10; revised the same day after user
+   feedback).
+   - Tectonics:
+     - `PlaybackClock.cs` (3.4): the timeline's clock, for the seasons and the clouds;
+     - on `PlanetTectonicsMesh`:
+       - `displaySpinTurnsPerSecond`, drawn as "Planet spin (visual)" under the playback buttons. Default 0 (off;
+         user decision 2026-12-10: people turn it on when they want it). 0.05 is one turn per 20 s at 1×;
+       - `PlaybackSeconds`, `PlaybackSecondsAt`, `DisplayRotation`, and the `DisplayClockChanged` event;
+     - the rotation is applied to the preview and replay objects and to the gizmo matrix.
+   - Surface:
+     - `PlanetSun.cs`: the sun's latitude by season. Subsolar latitude = asin(sin tilt · sin 2π·yearPhase); year
+       365.25 weather days (internal, Open).
+     - `PlanetEnvironment`:
+       - `weatherHoursPerSecond` (6), used for the seasons now and the clouds in step 5;
+       - turns the Natural view with `DisplayRotation` on `DisplayClockChanged`, in the same frame as the planet's
+         own objects;
+       - the Natural view's `_SunDir` comes from the season.
+     - Inspector readouts: playback clock and season.
+   - Revised again 2026-12-10 (user): the spin runs on real time, independent of pause, playback speed and the
+     timeline, at up to 1 s per editor tick. Measured at 0.1 turns/s: 0.106 running, 0.099 paused, 0.098 during
+     a 4× replay (sampling jitter). The clock-tied checks below still hold for the clock and the seasons.
+   - Verified in the scene, live (20k target):
+     - Compiles with no errors.
+     - Preview, Natural view and replay objects carry the same rotation; the Planet object stays unrotated.
+     - The shown clock tracks the recorded clock within 0.1 s and runs at about real time.
+     - Seeking back to 24.95 Myr and rewinding there: clock and sun direction identical (0.00000°) to the paused
+       replay frame. The spin also matched then; since the revision it no longer follows the timeline.
+     - No console warnings during animation (after the TempJob fix in TECTONICS.md, "Topology: marked repeat
+       sweeps").
+   - Known limitations:
+     - During replay the recorded mesh is drawn with its recorded material, so the season's sun latitude is the one
+       recorded with each frame. It changes very slowly, so the difference is not visible.
+     - Retrograde rotation (tilt > 90°) is not shown: the displayed spin is always eastward.
+     - The clock is in memory only: after a script reload it restarts from (time ÷ current rate).
+   - Not checked by the user in the scene since the revision.
+3. **Geography track:** recording, rewind truncation, replay lookup.
+4. **Circulation and moisture fields** on the GPU (3.2, 3.3), with a debug view of the wind and moisture maps.
+5. **Cloud shell:** flow-map animation, storms, the early overcast deck, toggle.
+6. **Tuning and verification:**
+   - the same displayed frame gives identical clouds after a rewind;
+   - costs measured;
+   - tectonics state hash unchanged with clouds on.
+
+## 6. Open questions
+
+1. Whether paused clouds idle-drift. The timelapse rate itself is decided (3.4); its value is tuned in step 5.
+2. Atmospheric decay: its unit (e.g. fraction lost per Gyr) and when it starts to change pressure over time.
+3. The magnetic-field model (2.2), and whether a mismatch warning is wanted.
+4. The acceptance phase: when the true rotation takes over the displayed spin.
+5. Clouds on the flat map overlay.
+6. Whether the later moisture/erosion pass reuses the circulation code (3.3).

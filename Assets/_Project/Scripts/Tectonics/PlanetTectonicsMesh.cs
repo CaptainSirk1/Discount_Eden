@@ -87,6 +87,9 @@ namespace PlanetGen.Tectonics.MeshSim
         public bool recordTimeline = true;
         [Tooltip("Replay speed, as a multiple of the speed the simulation ran at.")]
         public ReplaySpeed replaySpeed = ReplaySpeed.X1;
+        [Tooltip("Visual only: how fast the drawn planet turns while the run plays, in turns per second at 1x playback. " +
+                 "Not the physical day length, and never read by the simulation. 0 = no spin.")]
+        [HideInInspector, Range(0f, 1f)] public float displaySpinTurnsPerSecond = 0f;
         [Tooltip("Memory for the replay, MB (~200 KB per frame for a 40k-vertex Natural view). When the rest of the run would not fit, frames are recorded every few steps instead of every step.")]
         [Min(16)] public int replayBudgetMB = 768;
         [Tooltip("Simulated Myr between checkpoints (takes effect on restart). Rewinding re-simulates from the nearest earlier one: shorter waits, more memory.")]
@@ -443,6 +446,76 @@ namespace PlanetGen.Tectonics.MeshSim
         public float RewindProgress => IsRewinding ? Mathf.Clamp01((StepIndex - _resimFrom) / (float)Mathf.Max(1, _resimTarget - _resimFrom)) : 1f;
         public float RewindTargetMyr => IsRewinding ? _resimTarget * LastStepMyr : CompletedTimeMyr;
 
+        // ---- playback clock and displayed spin (visual only; Docs/Surface/CLOUDS.md §2.4, §3.4) ----
+        readonly PlaybackClock _clock = new PlaybackClock();
+        double _shownSec;
+
+        /// <summary>Playback seconds of what is shown: the wall time the run spent playing to reach it (PlaybackClock),
+        /// smoothed between displayed frames. Downstream visuals (seasons, clouds) are functions of it, so they rewind with the timeline.</summary>
+        public double PlaybackSeconds => _shownSec;
+        /// <summary>Playback seconds at a simulated time.</summary>
+        public double PlaybackSecondsAt(float timeMyr) => _clock.SecondsAt(timeMyr);
+        /// <summary>Rotation of the drawn planet about its local +Y (the spin axis), relative to the planet object. Views
+        /// that draw the planet apply it to their own objects; the planet object itself never moves. Advances on real
+        /// time at displaySpinTurnsPerSecond, independent of the simulation and the timeline.</summary>
+        public Quaternion DisplayRotation { get; private set; } = Quaternion.identity;
+
+        /// <summary>Simulated time the visual clock follows: the continuous head while a replay plays (smooth spin), else
+        /// the time of what is shown (a paused replay frame, or the newest step), so a paused frame looks exactly like
+        /// the live view after rewinding to it.</summary>
+        float HeadTimeMyr => _replayPlaying && !_follow ? _headMyr : DisplayTimeMyr;
+
+        /// <summary>Raised on the main thread when the shown playback clock or the display rotation changed, after the
+        /// planet's own objects were turned. Views that draw the planet follow it here, in the same frame.</summary>
+        public event Action<PlanetTectonicsMesh> DisplayClockChanged;
+
+        /// <summary>Advances the shown clock toward the head's time at the playback speed (snaps on seeks, rewinds and
+        /// restarts), and turns the drawn planet. True when either changed.</summary>
+        bool TickDisplayClock(float wall)
+        {
+            double before = _shownSec;
+            if (!HasSimulation) _shownSec = 0.0;
+            else
+            {
+                double target = _clock.SecondsAt(HeadTimeMyr);
+                float speed = _replayPlaying && !_follow ? (int)replaySpeed : 1f;
+                if (target < _shownSec - 1e-6 || target - _shownSec > 5.0 * speed) _shownSec = target;
+                else _shownSec = System.Math.Min(target, _shownSec + wall * speed);
+            }
+            bool turned = TickSpin();
+            if (_shownSec == before && !turned) return false;
+            DisplayClockChanged?.Invoke(this);
+            return true;
+        }
+
+        // The displayed spin runs on real time only (user decision 2026-12-10): a steady rate while the simulation runs,
+        // is paused, or replays at any speed. It is not part of the timeline, so it does not rewind.
+        double _spinTurns; float _spinTick = -1f;
+
+        bool TickSpin()
+        {
+            float now = Time.realtimeSinceStartup;
+            // up to 1 s per tick, so the rate stays steady when the editor updates slowly
+            float dt = _spinTick < 0f ? 0f : Mathf.Clamp(now - _spinTick, 0f, 1f);
+            _spinTick = now;
+            if (displaySpinTurnsPerSecond <= 0f) return false;
+            _spinTurns += dt * displaySpinTurnsPerSecond;
+            _spinTurns -= System.Math.Floor(_spinTurns);
+            // the surface turns eastward: from +X toward +Z (the flat map's longitude atan2(z, x)), which is a negative
+            // angle about +Y in Unity's left-handed frame
+            var rot = Quaternion.AngleAxis(-(float)(_spinTurns * 360.0), Vector3.up);
+            if (rot == DisplayRotation) return false;
+            DisplayRotation = rot;
+            ApplyDisplayRotation();
+            return true;
+        }
+
+        void ApplyDisplayRotation()
+        {
+            if (_previewGO != null) _previewGO.transform.localRotation = DisplayRotation;
+            if (_replayGO != null) _replayGO.transform.localRotation = DisplayRotation;
+        }
+
         /// <summary>Shows the newest replay frame at or before the time (the live view at or past the simulation).</summary>
         public void SeekReplay(float timeMyr)
         {
@@ -674,6 +747,7 @@ namespace PlanetGen.Tectonics.MeshSim
             if (!HasSimulation) return;
             if (_playing) _simWallSeconds += wall;
             AdvanceHead(wall);
+            if (TickDisplayClock(wall)) RepaintViews();
 
             if (_jobsInFlight && !_handle.IsCompleted)
             {
@@ -688,6 +762,8 @@ namespace PlanetGen.Tectonics.MeshSim
 
             bool hadBatch = _jobsInFlight && _batchSteps > 0;
             bool uploaded = CompleteJobs();
+            // newest completed time on the playback clock (a no-op when unchanged; re-simulation does not get here)
+            _clock.Record(CompletedTimeMyr, _simWallSeconds, BaseReplayMyrPerSecond);
             if (hadBatch)
             {
                 _rateSteps += _batchSteps;
@@ -1031,6 +1107,7 @@ namespace PlanetGen.Tectonics.MeshSim
                 _replayMesh.MarkDynamic();
                 _replayGO = new GameObject("Planet Replay") { hideFlags = HideFlags.HideAndDontSave, layer = gameObject.layer };
                 _replayGO.transform.SetParent(transform, false);
+                _replayGO.transform.localRotation = DisplayRotation;
                 _replayGO.AddComponent<MeshFilter>().sharedMesh = _replayMesh;
                 _replayRenderer = _replayGO.AddComponent<MeshRenderer>();
                 _replayRenderer.shadowCastingMode = ShadowCastingMode.Off;
@@ -1247,6 +1324,7 @@ namespace PlanetGen.Tectonics.MeshSim
 
             _previewGO = new GameObject("Tectonics Mesh Preview") { hideFlags = HideFlags.HideAndDontSave, layer = gameObject.layer };
             _previewGO.transform.SetParent(transform, false);
+            _previewGO.transform.localRotation = DisplayRotation;
             _previewGO.AddComponent<MeshFilter>().sharedMesh = _mesh;
             _previewRenderer = _previewGO.AddComponent<MeshRenderer>();
             _previewRenderer.shadowCastingMode = ShadowCastingMode.Off;
@@ -1359,7 +1437,8 @@ namespace PlanetGen.Tectonics.MeshSim
         void OnDrawGizmos()
         {
             if (!drawGizmos) return;
-            Gizmos.matrix = transform.localToWorldMatrix;
+            // gizmos turn with the drawn planet (DisplayRotation; visual only)
+            Gizmos.matrix = transform.localToWorldMatrix * Matrix4x4.Rotate(DisplayRotation);
             float r = previewRadius;
 
             if (drawFaultDirections)
@@ -1373,8 +1452,8 @@ namespace PlanetGen.Tectonics.MeshSim
                     if (p.faultType == FaultType.None || p.faultActivity <= faultThreshold) continue;
                     if (hideBackside && cam != null)
                     {
-                        Vector3 wp = transform.TransformPoint(p.position * r);
-                        Vector3 nrm = transform.TransformDirection(p.position);
+                        Vector3 wp = transform.TransformPoint(DisplayRotation * (p.position * r));
+                        Vector3 nrm = transform.TransformDirection(DisplayRotation * p.position);
                         Vector3 toCam = cam.orthographic ? -cam.transform.forward : cam.transform.position - wp;
                         if (Vector3.Dot(nrm, toCam) <= 0f) continue;
                     }

@@ -18,6 +18,22 @@ namespace PlanetGen.Surface
     public class PlanetEnvironment : MonoBehaviour
     {
         // ---------------------------------------------------------------- settings
+        [Header("Planet")]
+        [Tooltip("Surface gravity, m/s² (Earth 9.81). Limited to what is plausible for the planet's radius (tectonics " +
+                 "settings) and water inventory: from no iron core to a Mercury-like one. Core composition and mass follow " +
+                 "from it (shown below).")]
+        [Min(0.1f)] public float surfaceGravity = PlanetBulk.EarthGravity;
+        [Tooltip("Length of one rotation (sidereal day), hours. Sets the wind bands the clouds follow: slow rotation gives " +
+                 "one circulation cell per hemisphere, Earth three, faster rotation more and narrower bands.")]
+        [Min(0.5f)] public float dayLengthHours = 24f;
+        [Tooltip("Axial tilt, degrees (Earth 23.4; above 90 the planet spins backwards, like Venus at 177). Sets the " +
+                 "seasons and how far the rainy equatorial band swings north and south.")]
+        [Range(0f, 180f)] public float axialTiltDeg = 23.44f;
+        [Tooltip("Share of the atmosphere lost to space per Gyr, %. Earth today ≈ 2% (mostly hydrogen from water). " +
+                 "Stored only for now: atmosphere loss over time is not modelled yet. A slow loss implies a strong " +
+                 "magnetic field (derived later).")]
+        [Range(0f, 100f)] public float atmosphereLossPercentPerGyr = 2f;
+
         [Header("Water")]
         [Tooltip("Total water inventory in all phases, in Earth oceans (1 = 1.335e9 km³ of liquid water). Distinct from " +
                  "regional moisture, which a later climate system decides.")]
@@ -79,6 +95,9 @@ namespace PlanetGen.Surface
         [Tooltip("Optional material for the view. Empty: an automatic one using PlanetGen/SurfaceNatural.")]
         public Material naturalMaterial;
         [Range(0f, 0.5f)] public float ambient = 0.06f;
+        [Tooltip("View only: weather time per second at 1x playback, hours (a timelapse). Drives the seasons now and the " +
+                 "clouds later.")]
+        [Range(0f, 48f)] public float weatherHoursPerSecond = 6f;
         [Tooltip("View only: multiplies thermal emission. 1 = physical brightness relative to sunlit rock, at which the " +
                  "glow is gone by ~600 °C. The default 15 keeps the cooling magma basins visible (dark continental rafts " +
                  "in red basins, ~60–125 Myr) the way a long camera exposure would; early magma stays orange either way.")]
@@ -144,7 +163,8 @@ namespace PlanetGen.Surface
                     starFlux = starFlux, albedo = planetAlbedo,
                     initialTempK = initialSurfaceTemperatureC + SurfaceParams.CelsiusToKelvin,
                     basinCoolingFactor = basinCoolingFactor,
-                    radiusKm = _planet != null ? _planet.physicalRadiusKm : 6371f
+                    radiusKm = RadiusKm,
+                    gravity = Bulk.gravity
                 };
                 crust.Fractions(out P.crustA, out P.crustB);
                 atmosphere.Fractions(out P.atmA, out P.atmB);
@@ -156,7 +176,84 @@ namespace PlanetGen.Surface
             }
         }
 
+        float RadiusKm => _planet != null ? _planet.physicalRadiusKm : 6371f;
+
+        /// <summary>Bulk planet derived from radius, gravity and water inventory (cached; Docs/Surface/CLOUDS.md §2.3).</summary>
+        public PlanetBulkState Bulk
+        {
+            get
+            {
+                float r = RadiusKm, w = waterInventoryEarthOceans * SurfaceParams.EarthOceanKm3;
+                if (!_bulkValid || r != _bulkKey.x || surfaceGravity != _bulkKey.y || w != _bulkKey.z)
+                {
+                    _bulk = PlanetBulk.Derive(r, surfaceGravity, w);
+                    _bulkKey = new float3(r, surfaceGravity, w);
+                    _bulkValid = true;
+                }
+                return _bulk;
+            }
+        }
+        // not serialized: Unity keeps private fields across script reloads, but not this non-serializable struct, so a
+        // kept "valid" flag would serve a zeroed state (gravity 0: no oceans)
+        [System.NonSerialized] PlanetBulkState _bulk; [System.NonSerialized] float3 _bulkKey; [System.NonSerialized] bool _bulkValid;
+
+        /// <summary>Atmospheric scale height now (km): the height over which pressure falls by e. Earth ≈ 8.5 km.</summary>
+        public float ScaleHeightKm
+        {
+            get
+            {
+                var St = ClimateAt(NowMyr, out var a, out _);
+                var c = SimpleClimate.StateAt(St, a.y);
+                return PlanetBulk.ScaleHeightKm(c.tempK, PlanetBulk.MolarMassKgMol(St.atmA, St.atmB, St.dryPressureBar, c.vapourBar), St.gravity);
+            }
+        }
+
         float NowMyr => _planet != null && _planet.HasSimulation ? _planet.CurrentTimeMyr : 0f;
+
+        // ---------------------------------------------------------------- seasons, sun (CLOUDS.md §2.4, §3.4)
+        // The playback clock and the displayed spin belong to the timeline (PlanetTectonicsMesh.PlaybackSeconds,
+        // DisplayRotation): the drawn planet turns; the sun only moves north and south with the seasons.
+        /// <summary>Length of the year in weather time, Earth days (internal for now; Open).</summary>
+        public const float YearLengthDays = 365.25f;
+        double _seenSec = double.NaN; Quaternion _seenRot;
+
+        /// <summary>Playback seconds of what is shown (the timeline's clock).</summary>
+        public double PlaybackSeconds => _planet != null ? _planet.PlaybackSeconds : 0.0;
+        /// <summary>Weather time of what is shown, hours.</summary>
+        public double WeatherHours => PlaybackSeconds * weatherHoursPerSecond;
+        /// <summary>Fraction of the year (weather time) of what is shown: 0 = northern spring equinox.</summary>
+        public double YearPhase => WeatherHours / (YearLengthDays * 24.0);
+        /// <summary>Latitude of the subsolar point now, degrees (the season).</summary>
+        public float SubsolarLatitudeDeg => math.degrees(PlanetSun.DeclinationRad(axialTiltDeg, YearPhase));
+
+        /// <summary>Direction to the sun (world) for what is shown: the scene light's longitude, latitude from the season.</summary>
+        public Vector3 SunDirection
+        {
+            get
+            {
+                var L = ResolveSun();
+                Vector3 reference = L != null ? -L.transform.forward : new Vector3(0.5f, 0.6f, -0.6f).normalized;
+                return PlanetSun.Direction(transform.up, reference, axialTiltDeg, YearPhase);
+            }
+        }
+
+        /// <summary>Follows the timeline: turns the view with the drawn planet and moves the sun with the seasons.
+        /// True when anything changed.</summary>
+        bool FollowTimeline()
+        {
+            if (_planet == null) return false;
+            double sec = PlaybackSeconds; var rot = _planet.DisplayRotation;
+            if (sec == _seenSec && rot == _seenRot) return false;
+            _seenSec = sec; _seenRot = rot;
+            if (_go != null) _go.transform.localRotation = rot;
+            return true;
+        }
+
+        // the timeline's clock moved: follow it in the same frame as the planet's own objects
+        void OnDisplayClockChanged(PlanetTectonicsMesh planet)
+        {
+            if (FollowTimeline() && _go != null && WantView(planet)) UpdateMaterial();
+        }
 
         /// <summary>Climate at time t from the cached history: settings with the CO₂ of that time, and the history rows
         /// a = (T_highland K, T_basin K, p_CO₂ bar, H), b = (buried carbonate bar, liquid share, frozen, equilibrium K).</summary>
@@ -264,12 +361,16 @@ namespace PlanetGen.Surface
             _planet.PreviewUploaded -= OnPreviewUploaded;
             _planet.PreviewUploaded += OnPreviewUploaded;
             _planet.MarkPreviewDirty();
+            _seenSec = double.NaN;
+            _planet.DisplayClockChanged -= OnDisplayClockChanged;
+            _planet.DisplayClockChanged += OnDisplayClockChanged;
         }
 
         void OnDisable()
         {
             if (_planet != null)
             {
+                _planet.DisplayClockChanged -= OnDisplayClockChanged;
                 _planet.PreviewUploaded -= OnPreviewUploaded;
                 _planet.hidePreviewRenderer = false;
                 _planet.SetDisplayRenderer(null);
@@ -308,6 +409,7 @@ namespace PlanetGen.Surface
         void Update()
         {
             if (_planet == null) return;
+            FollowTimeline();
             if (!WantView(_planet)) HideView();
             else if (_go != null) UpdateMaterial();
         }
@@ -458,6 +560,7 @@ namespace PlanetGen.Surface
             _mesh.MarkDynamic();
             _go = new GameObject("Surface Natural View") { hideFlags = HideFlags.HideAndDontSave, layer = gameObject.layer };
             _go.transform.SetParent(transform, false);
+            _go.transform.localRotation = _planet != null ? _planet.DisplayRotation : Quaternion.identity;
             _go.AddComponent<MeshFilter>().sharedMesh = _mesh;
             _renderer = _go.AddComponent<MeshRenderer>();
             _renderer.shadowCastingMode = ShadowCastingMode.Off;
@@ -501,9 +604,7 @@ namespace PlanetGen.Surface
         {
             var mat = GetMaterial();
             if (_renderer != null && _renderer.sharedMaterial != mat) _renderer.sharedMaterial = mat;
-            var L = ResolveSun();
-            Vector3 toSun = L != null ? -L.transform.forward : new Vector3(0.5f, 0.6f, -0.6f).normalized;
-            mat.SetVector(SunDirId, toSun);
+            mat.SetVector(SunDirId, SunDirection);
             mat.SetFloat(AmbientId, ambient);
             mat.SetFloat(ExposureId, viewMode == SurfaceViewMode.Natural ? emissionExposure : 0f);
             mat.SetFloat(GlintId, waterGlint);

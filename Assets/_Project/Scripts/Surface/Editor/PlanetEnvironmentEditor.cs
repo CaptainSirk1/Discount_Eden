@@ -14,8 +14,29 @@ namespace PlanetGen.Surface
 
             EditorGUILayout.Space();
             EditorGUILayout.LabelField("Derived", EditorStyles.boldLabel);
+            var bulk = env.Bulk;
+            if (!bulk.waterFits)
+                EditorGUILayout.HelpBox("The water inventory alone is larger than a planet of this radius. Reduce the water " +
+                                        "or enlarge the planet.", MessageType.Warning);
+            else if (bulk.clamped)
+                EditorGUILayout.HelpBox($"Gravity {env.surfaceGravity:F2} m/s² is not plausible for this radius and water " +
+                                        $"inventory; using {bulk.gravity:F2} m/s².", MessageType.Info);
             using (new EditorGUI.DisabledScope(true))
             {
+                EditorGUILayout.LabelField("Plausible gravity",
+                    $"{bulk.gravityMin:F2} – {bulk.gravityMax:F2} m/s²   (no core – Mercury-like core)");
+                EditorGUILayout.LabelField("Mass, bulk density",
+                    $"{bulk.massEarth:G3} Earth masses, {bulk.densityKgM3 / 1000f:F2} g/cm³   (Earth 5.51)");
+                EditorGUILayout.LabelField("Core / water mass",
+                    $"core {bulk.coreMassFraction * 100f:F0}% of rock + iron (Earth 32%), water {bulk.waterMassFraction * 100f:G2}%");
+                EditorGUILayout.LabelField("Escape velocity", $"{bulk.escapeVelocityKms:F1} km/s   (Earth 11.2)");
+                EditorGUILayout.LabelField("Scale height now", $"{env.ScaleHeightKm:F1} km   (Earth ≈ 8.5)");
+                EditorGUILayout.LabelField("Magnetic field", "not modelled yet (will follow from the atmosphere loss rate)");
+                double days = env.WeatherHours / 24.0;
+                EditorGUILayout.LabelField("Playback clock",
+                    $"{env.PlaybackSeconds:F1} s at 1x → {days:F1} days of weather, year {env.YearPhase:F2}");
+                EditorGUILayout.LabelField("Season", $"sun overhead at {env.SubsolarLatitudeDeg:F1}° latitude");
+
                 EditorGUILayout.LabelField("Greenhouse optical depth", $"{env.GreenhouseDepth:F2}   (Earth ≈ 0.82)");
                 EditorGUILayout.LabelField("Effective temperature", $"{env.EffectiveTemperatureC:F0} °C   (no greenhouse)");
                 EditorGUILayout.LabelField("Equilibrium surface temp.",
