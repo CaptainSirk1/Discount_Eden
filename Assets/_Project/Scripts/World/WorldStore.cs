@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Linq;
 using PlanetGen.Surface;
+using PlanetGen.Surface.Detail;
 using PlanetGen.Tectonics;
 using PlanetGen.Tectonics.MeshSim;
 using UnityEngine;
@@ -24,52 +25,74 @@ namespace PlanetGen.World
         public string[] files;
     }
 
+    /// <summary>The contents of a saved world. A file a save predates is null.</summary>
+    public sealed class WorldData
+    {
+        public GeologicalSnapshot geology;
+        public string environmentJson, terrainJson;
+        public TerrainDescriptors detail;
+    }
+
     /// <summary>
     /// Saved worlds on disk: one folder per finalised planet under <see cref="Root"/>, holding world.json (manifest),
     /// geology.bin (the geological snapshot, written once and never changed), environment.json (the Surface system's
-    /// physical settings) and terrain.json (the Surface system's terrain settings, which fix the elevation function;
-    /// FINAL_DETAIL_PASS.md §3). Later systems add their own files to the folder.
+    /// physical settings), terrain.json (the Surface system's terrain settings, which fix the elevation function;
+    /// FINAL_DETAIL_PASS.md §3) and detail.bin (the detailing pass's terrain descriptors, §4.2). Later systems add their
+    /// own files to the folder.
     /// </summary>
     public static class WorldStore
     {
         public const string ManifestFile = "world.json", GeologyFileName = "geology.bin", EnvironmentFile = "environment.json",
-                            TerrainFile = "terrain.json";
+                            TerrainFile = "terrain.json", DetailFileName = "detail.bin";
 
         public static string Root => Path.Combine(Application.persistentDataPath, "Worlds");
 
         /// <summary>Writes a new world folder and returns its path. The manifest is written last, so a folder without
         /// one is an incomplete save. Never overwrites: an existing name gets a numbered suffix.</summary>
-        public static string Create(string name, GeologicalSnapshot geology, string environmentJson, string terrainJson)
+        public static string Create(string name, WorldData world)
         {
+            var geology = world.geology;
             string folder = UniqueFolder(SafeName(name));
             Directory.CreateDirectory(folder);
             GeologyFile.Write(Path.Combine(folder, GeologyFileName), geology);
-            File.WriteAllText(Path.Combine(folder, EnvironmentFile), environmentJson ?? "{}");
-            File.WriteAllText(Path.Combine(folder, TerrainFile), terrainJson ?? "{}");
+            File.WriteAllText(Path.Combine(folder, EnvironmentFile), world.environmentJson ?? "{}");
+            File.WriteAllText(Path.Combine(folder, TerrainFile), world.terrainJson ?? "{}");
+            if (world.detail != null) DetailFile.Write(Path.Combine(folder, DetailFileName), world.detail);
             var m = new WorldManifest
             {
                 name = name, createdUtc = DateTime.UtcNow.ToString("o"),
                 seed = geology.header.seed, timeMyr = geology.header.timeMyr,
-                files = new[] { GeologyFileName, EnvironmentFile, TerrainFile }
+                files = world.detail != null ? new[] { GeologyFileName, EnvironmentFile, TerrainFile, DetailFileName }
+                                             : new[] { GeologyFileName, EnvironmentFile, TerrainFile }
             };
             File.WriteAllText(Path.Combine(folder, ManifestFile), JsonUtility.ToJson(m, true));
             return folder;
         }
 
         /// <summary>Reads a world folder written by <see cref="Create"/>. A file a save predates comes back null.</summary>
-        public static void Load(string folder, out WorldManifest manifest, out GeologicalSnapshot geology,
-                                out string environmentJson, out string terrainJson)
+        public static WorldData Load(string folder, out WorldManifest manifest)
         {
             string mp = Path.Combine(folder, ManifestFile);
             if (!File.Exists(mp)) throw new FileNotFoundException("Not a saved world (no world.json), or the save is incomplete.", mp);
             manifest = JsonUtility.FromJson<WorldManifest>(File.ReadAllText(mp));
             if (manifest.worldFormatVersion > WorldManifest.CurrentVersion)
                 throw new InvalidDataException($"World format {manifest.worldFormatVersion} is newer than this build.");
-            geology = GeologyFile.Read(Path.Combine(folder, GeologyFileName));
+            var w = new WorldData { geology = GeologyFile.Read(Path.Combine(folder, GeologyFileName)) };
             string ep = Path.Combine(folder, EnvironmentFile);
-            environmentJson = File.Exists(ep) ? File.ReadAllText(ep) : null;
+            w.environmentJson = File.Exists(ep) ? File.ReadAllText(ep) : null;
             string tp = Path.Combine(folder, TerrainFile);
-            terrainJson = File.Exists(tp) ? File.ReadAllText(tp) : null;
+            w.terrainJson = File.Exists(tp) ? File.ReadAllText(tp) : null;
+            string dp = Path.Combine(folder, DetailFileName);
+            if (File.Exists(dp))
+            {
+                w.detail = DetailFile.Read(dp);
+                if (w.detail == null)
+                    Debug.Log($"[World] {folder}: {DetailFileName} predates terrain descriptor contract " +
+                              $"{TerrainDescriptorHeader.CurrentContractVersion}; it is recomputed from the geology.");
+                else if (w.detail.header.vertexCount != w.geology.VertexCount || w.detail.header.geologyStateHash != w.geology.header.stateHash)
+                    throw new InvalidDataException($"{DetailFileName} was computed from a different geology than {GeologyFileName}.");
+            }
+            return w;
         }
 
         static string SafeName(string name)
@@ -105,15 +128,20 @@ namespace PlanetGen.World
         {
             folder = null; error = null;
             if (!planet.TryBuildGeologicalSnapshot(out var snap, out error)) return false;
-            FinalDetailPass.Run(snap);
             var env = planet.GetComponent<PlanetEnvironment>();
             try
             {
-                folder = WorldStore.Create(name, snap, env != null ? env.ExportSettingsJson() : null,
-                                           env != null ? env.ExportTerrainJson() : null);
-                WorldStore.Load(folder, out _, out var readBack, out _, out string terrainJson);
-                planet.ShowFinalized(readBack, folder);
-                ApplyTerrain(env, terrainJson, folder);
+                var world = new WorldData
+                {
+                    geology = snap,
+                    environmentJson = env != null ? env.ExportSettingsJson() : null,
+                    terrainJson = env != null ? env.ExportTerrainJson() : null,
+                };
+                FinalDetailPass.Run(world);
+                folder = WorldStore.Create(name, world);
+                var readBack = WorldStore.Load(folder, out _);
+                planet.ShowFinalized(readBack.geology, folder);
+                ApplyWorld(env, readBack, folder);
             }
             catch (Exception e)
             {
@@ -128,12 +156,28 @@ namespace PlanetGen.World
         /// <summary>Shows a saved world on the planet (ending any simulation) and applies its environment settings.</summary>
         public static void Load(PlanetTectonicsMesh planet, string folder)
         {
-            WorldStore.Load(folder, out _, out var geology, out var envJson, out var terrainJson);
+            var world = WorldStore.Load(folder, out _);
             var env = planet.GetComponent<PlanetEnvironment>();
-            if (env != null && !string.IsNullOrEmpty(envJson)) env.ImportSettingsJson(envJson);
-            planet.physicalRadiusKm = geology.header.physicalRadiusKm;
-            planet.ShowFinalized(geology, folder);
-            ApplyTerrain(env, terrainJson, folder);
+            if (env != null && !string.IsNullOrEmpty(world.environmentJson)) env.ImportSettingsJson(world.environmentJson);
+            planet.physicalRadiusKm = world.geology.header.physicalRadiusKm;
+            planet.ShowFinalized(world.geology, folder);
+            ApplyWorld(env, world, folder);
+        }
+
+        /// <summary>Hands the shown final planet's terrain settings and descriptors to the Surface system. A save from
+        /// before detail.bin gets its descriptors computed now (deterministic from the geology), with a note.</summary>
+        static void ApplyWorld(PlanetEnvironment env, WorldData world, string folder)
+        {
+            ApplyTerrain(env, world.terrainJson, folder);
+            if (env == null) return;
+            var detail = world.detail;
+            if (detail == null)
+            {
+                detail = TerrainDescriptorPass.Run(world.geology);
+                Debug.Log($"[World] {folder} has no {WorldStore.DetailFileName} (saved before it existed); terrain " +
+                          "descriptors computed from its geology. They are not written back.");
+            }
+            env.SetFinalDetail(detail);
         }
 
         /// <summary>Fixes the shown final planet's terrain settings. A save from before terrain.json (2026-12-11) takes
@@ -163,6 +207,10 @@ namespace PlanetGen.World
     /// </summary>
     public static class FinalDetailPass
     {
-        public static void Run(GeologicalSnapshot snapshot) { }
+        /// <summary>Fills the world's detail results from its geology (and, in later steps, its environment).</summary>
+        public static void Run(WorldData world)
+        {
+            world.detail = TerrainDescriptorPass.Run(world.geology);   // step 2a: terrain descriptors
+        }
     }
 }

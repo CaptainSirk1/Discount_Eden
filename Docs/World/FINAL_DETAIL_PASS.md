@@ -155,6 +155,148 @@ of terrain shape:
 A grain direction plus directional noise gives believable ridge-and-valley terrain at every LOD, and stays
 consistent because it is deterministic.
 
+### 4.2.1 Implementation, step 2a (Experimental, 2026-12-11)
+
+Files: `Scripts/Surface/Detail/TerrainDescriptors.cs` (data, `TerrainStyle`, `DetailFile`) and
+`TerrainDescriptorPass.cs` (the computation), in the Surface assembly so the elevation function can read them (2c).
+`FinalDetailPass.Run` (World) calls it on Proceed. The world gains `detail.bin` (magic `DEDETAIL`, the same section
+container as `geology.bin`, now shared as `SectionWriter` / `SectionReader` in `Tectonics/SectionFile.cs`). A save
+from before `detail.bin` gets its descriptors computed on load (deterministic), not written back.
+
+Stored per vertex (geology vertex order): `reliefAmplitudeKm`, `fabricDirection`, `fabricStrength`,
+`terrainStyle` (byte), `spreadingRateMmYr`. Header: descriptor contract version (0.1.0, Experimental), vertex count,
+geology state hash and time; Load refuses a detail.bin computed from a different geology.
+
+Rules (all constants are first guesses, §9 question 7):
+- **Style and relief:** each candidate style has a weight w from the geology and a relief R (km). Relief = max of
+  w·R over candidates, never below the background (ocean: abyssal hills, 0.03 + 0.25·e^(−age/100 Myr) km, or plain
+  below 0.1 km; continents: shield 0.15 km where metamorphic grade ≥ 0.01, else platform 0.08 km), blended by
+  continental fraction. Style = the candidate with the largest w·R among those with w ≥ 0.3.
+  - Ocean: spreading ridge (divergent × axis: local age minimum or age < 30 Myr ramped; R = 1.2 km slow → 0.25 km
+    fast, 20 → 80 mm/yr), fracture zone (transform, 0.6), trench (subduction, 0.8), island arc (arc index / 0.05,
+    0.8), seamounts (plume exposure / 50, 0.6).
+  - Continent: young orogen or plateau (≥ 55 km crust) (max of orogeny / 0.02 and belt × youth; R = 0.2 + 0.65 ×
+    elevation), old orogen (belt × (1 − youth); 0.15 + 0.25 × elevation), continental arc, rift (1.0), strike-slip
+    (0.4). Belt = metamorphic grade ramped 0.01 → 0.025; youth = e^(−time since last orogeny / 150 Myr).
+- **Spreading rate:** the largest opening velocity between any two vertices within 4 rings of a divergent vertex.
+- **Grain:** structure tensor of unit gradient directions (ocean: crust age; continent: metamorphic grade weighted by
+  belt-ness; active faults: across `faultStrike`), integrated over a vertex's 1-ring. Grain is perpendicular to
+  the dominant direction; strength = the style's base grain × coherence.
+- **Clean-up:** feature-style vertices with no neighbour of the same style fall back to the background; relief
+  is smoothed over one ring.
+
+Map views (flat map overlay, final planet): *Terrain style*, *Relief amplitude*, *Grain*
+(`Editor/DetailMapViews.cs`, 512×256). Grain hue: red E–W, yellow-green NE–SW, cyan N–S, violet NW–SE; brightness =
+strength. Style colours:
+
+| Style | Colour | Style | Colour |
+|---|---|---|---|
+| Abyssal plain | dark navy | Shield | brown-grey |
+| Abyssal hills | blue | Platform | sand |
+| Spreading ridge | light cyan | Young orogen | red |
+| Fracture zone | lavender | Plateau | orange |
+| Trench | near black | Old orogen | dark brown |
+| Island arc | pink | Continental arc | magenta |
+| Seamounts | yellow | Rift | green |
+| | | Strike-slip | light green |
+
+**Verified** (2026-12-11; the user's save "Planet 52341 at 1699 Myr", 22,702 vertices):
+- Compiles with no errors or warnings.
+- **The geology.bin format is unchanged by the container refactor:** the save's geology.bin, read and rewritten,
+  is byte-identical (2,459,120 bytes).
+- **Deterministic:** two runs give identical arrays. **detail.bin** round-trips exactly; 416 KB.
+- **Proceed** on a fresh run (20,252 vertices) writes `detail.bin` (347 KB) and reads it back past the geology check, in
+  364 ms including the pass. The test world was deleted afterwards.
+- **Cost:** the pass takes ~0.2 s; load with the pass ~0.9 s; the map views ~0.3 s.
+- **Style shares** (by vertex): abyssal plain 34%, hills 13%, ridge 1.0%, fracture zone 8.1%, trench 0.8%, island arc
+  3.5%, seamounts 2.2%, shield 8.3%, platform 16%, young orogen 4.0%, plateau 8 vertices, old orogen 5.6%, continental
+  arc 1.4%, rift 0.2%, strike-slip 1.5%. 1,464 specks removed.
+- **Spreading rate:** median 7.9 mm/yr, p90 19 (full rate; the simulation's plate speeds are a median of 24 mm/yr).
+
+The ocean candidates and grain above were replaced in step 2b (§4.2.2); the continental rules are unchanged.
+
+**Findings (for the 2b decision):**
+- **Plate boundaries in the simulation are broad zones, not lines.** "Divergent" covers whole regions (in the test
+  planet, most of one ocean basin), transforms are diffuse patches, and convergent labels cluster.
+- **Ocean crust age is noisy at vertex scale:** old and young crust interleave from vertex to vertex, because new
+  crust forms wherever floor is stretched, not only at ridge axes. So there are no clean isochrons; the ocean grain
+  is incoherent outside a few regions; and the velocity changes gradually, so spreading rates depend on the window.
+- **Continents look plausible:** young orogens along active margins, old belts and shields inside, platforms
+  elsewhere.
+- **Already visible in the elevation:** the per-vertex ocean-floor elevation is speckled (crust thickness and age
+  vary from vertex to vertex). This predates this step.
+
+### 4.2.2 Implementation, step 2b: plates and features (Experimental, 2026-12-11)
+
+Option (b) of §9 question 9. Files in `Scripts/Surface/Detail/`: `MeshAdjacency.cs`, `PlateSegmentation.cs`,
+`PlateBoundaries.cs`, `PlateFeatures.cs`, plus `FeatureDistance` in `TerrainDescriptorPass.cs`. All single-threaded
+and deterministic.
+
+**Pipeline:**
+1. **Plates.** A watershed on the strain rate (|Δv| across edges) gives ~850 regions. Neighbours merge while their
+   relative motion along the shared boundary is below 10 mm/yr (`mergeMmYr`); plates under 0.4% of the surface merge
+   into their best neighbour. Each plate gets a least-squares Euler vector, (Σw(I−ppᵀ))ω = Σw p×v. The test planet
+   gives 17 plates with an area-weighted misfit of 5.5 mm/yr against the simulation's velocities (34 plates and
+   4.2 mm/yr at 6 mm/yr; 67 and 3.2 at 3 mm/yr).
+2. **Boundaries.** Plate boundaries are traced as chains through triangle centroids, ending at triple junctions,
+   smoothed (6 Laplacian passes), resampled every 80 km, and classified from the two plates' Euler vectors:
+   divergent, convergent, or transform (obliquity under 30°); below 2 mm/yr inactive.
+3. **Features** (`TerrainFeature`: type, the two plates, polarity, points on the unit sphere, rate per point):
+   - **Ridges** follow the Earth's staircase: ridge segments along great circles through the pair's relative pole,
+     offset by **transforms** along small circles about it (segments ≥ 150 km, offsets ≥ 60 km).
+   - **Fracture zones** continue each transform 800 km past its ends, as inactive scars.
+   - **Trenches** sit on convergent boundaries with oceanic crust on at least one side (probed 150 km from the
+     boundary). The oceanic side subducts; if both are oceanic, the older one. Polarity records which plate subducts.
+   - **Volcanic arcs** run 200 km into the overriding plate, parallel to the trench.
+   - **Collision crests** on continent–continent convergence, **rifts** on continental divergence, **strike-slip
+     faults** on continental transforms.
+4. **Descriptors.** Distances to each feature type come from a flood over the mesh that carries the nearest feature
+   point (great-circle distance; unlimited for ridges, 400 km for the rest). These replace the 2a ocean candidates
+   that used the simulation's per-vertex fault labels:
+   - ridge: weight falls to 0 at 100 km, R = 1.2 km slow → 0.25 km fast (20 → 80 mm/yr);
+   - transform 60 km (0.8 km), fracture zone 40 km (0.4), trench 80 km (0.8), island arc 100 km (0.8);
+   - continents: collision crest 250 km (feeds young orogen), continental arc 100 km, rift 80 km (1.0), strike-slip
+     40 km (0.4). The continental belt rules from 2a are unchanged.
+   - `spreadingRateMmYr` = the nearest ridge's rate within 300 km.
+   - The hills-or-plain choice uses the crust age averaged over three one-ring passes, since the raw age is noisy.
+5. **Grain.** On the ocean floor, perpendicular to the spreading direction of the nearest ridge's plate pair,
+   evaluated at the vertex (abyssal hills run parallel to the ridge); within 60 km of a transform or fracture zone,
+   along it. Within 150 km of a trench, arc, collision crest, rift or strike-slip fault, along that feature. Elsewhere
+   on continents, the metamorphic-grade structure tensor from 2a.
+
+**Stored** in `detail.bin` (descriptor contract **0.2.0**): per vertex `plate` (int); per plate `plates.euler`
+(float3, rad/Myr); features as `features.type`, `features.polarity`, `features.plates` (2 per feature),
+`features.start` (offsets, F+1), `features.points` (float3 on the unit sphere), `features.rate` (mm/yr). The header
+adds the plate and feature counts. A detail.bin from contract 0.1.0 is recomputed from the geology on load (no
+migration while Experimental).
+
+**Map view:** *Plates & features* (plate colours, lighter on continental crust; ridges cyan, transforms yellow, fracture
+zones olive, trenches black, arcs pink, collision crests red, rifts green, strike-slip light green).
+
+**Verified** (2026-12-11; the user's save "Planet 52341 at 1699 Myr", 22,702 vertices; read only):
+- Compiles with no errors or warnings.
+- **Deterministic:** two runs give identical arrays. **detail.bin** round-trips exactly (plates and features
+  included); 502 KB.
+- **Cost:** the pass takes 0.4–0.5 s (2a: 0.2 s), of which segmentation ~0.2 s.
+- **Plates and features:** 17 plates; 1,271 features (10,153 points): 314 ridge segments (77,000 km), 317 transforms,
+  545 fracture zones, 40 trenches (70,000 km), 40 arcs, 9 strike-slip faults, 5 rifts, 1 collision crest. Visually
+  Earth-like: crisp ridge staircases, trenches along the ocean side of active margins, arcs behind them.
+- **Style shares** (by vertex): abyssal plain 48%, hills 6.6%, ridge 2.1%, fracture zone 1.1%, trench 0.8%, island arc
+  1.1%, seamounts 3.1%, shield 8.6%, platform 16.7%, young orogen 5.8%, old orogen 5.6%, continental arc 0.2%;
+  plateau, rift and strike-slip ~0. 634 specks removed. Ridge styles now form thin continuous lines, and the
+  ocean grain is coherent across whole basins (2a: incoherent).
+- **Spreading rate** (where > 0, 10.5% of vertices): median 13 mm/yr, p90 19.
+- **Proceed and Load:** a fresh 4,000 Myr run (23,496 vertices, 10 plates, 833 features) saved `detail.bin` (478 KB)
+  under contract 0.2.0 and loaded it back in 41 ms, matching the live descriptors. The test world was deleted.
+
+**Known limitations:**
+- Rifts, strike-slip faults and fracture zones are narrower than the mesh spacing (~150 km), so they rarely
+  win a vertex's style; they exist as features, and 2c's profiles will draw them at any resolution.
+- The fracture-zone comb is dense (one per transform end). Possible tuning: longer minimum ridge segments.
+- Continental arcs mostly lose to young orogen on active margins, since the simulation thickens those margins too.
+- Ocean crust age is still noisy at vertex scale, and so is the ocean-floor elevation drawn from it (pre-existing).
+  2c could take ocean-floor depth from distance to the ridge instead.
+
 ### 4.3 Existing geological fields
 
 The raw indices (orogeny, extension and so on) stay in `geology.bin` as the pass's inputs. Later systems should read
@@ -319,3 +461,9 @@ cost measured at 20k vertices and at the largest supported mesh.
 8. **Sea level at finalisation.** The pass shapes coasts at the sea level of the chosen moment. How far can gameplay
    sea level move? That bounds how far below today's sea level the drainage and coastline character must be
    meaningful.
+9. **Diffuse plate boundaries (2026-12-11, §4.2.1 findings).** **Decided (user, 2026-12-11): option (b).** The
+   question was how to make ocean features (ridge axes, transforms, trenches, abyssal-hill grain) Earth-like when the
+   simulation's boundaries are broad zones and its ocean ages are noisy. Options were (a) follow the diffuse zones
+   (skeletonise them into centre lines); (b) segment the final velocity field into rigid plates and place crisp
+   boundaries between them, classified by relative motion, as an elaboration that must agree with the coarse fields;
+   (c) narrow the boundaries in the tectonics simulation itself. Implemented in §4.2.2.

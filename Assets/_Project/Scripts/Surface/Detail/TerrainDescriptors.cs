@@ -1,0 +1,158 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Text;
+using PlanetGen.Tectonics;
+using Unity.Mathematics;
+using UnityEngine;
+
+namespace PlanetGen.Surface.Detail
+{
+    /// <summary>
+    /// Geological terrain style of a vertex (Docs/World/FINAL_DETAIL_PASS.md §4.2, Experimental). Independent of sea
+    /// level: whether a place is submerged is decided at runtime from the elevation function and the sea level.
+    /// Values are stored in detail.bin: append new ones, never renumber.
+    /// </summary>
+    public enum TerrainStyle : byte
+    {
+        AbyssalPlain = 0,        // old ocean floor, sediment-smoothed
+        AbyssalHills = 1,        // young ocean floor, hills parallel to the ridge it formed at
+        SpreadingRidge = 2,      // active divergent boundary in ocean crust
+        FractureZone = 3,        // oceanic transform
+        Trench = 4,              // oceanic subduction boundary
+        IslandArc = 5,           // volcanic arc on ocean crust
+        Seamounts = 6,           // hotspot volcanism on ocean crust
+        Shield = 7,              // stable continent, exposed crystalline basement (eroded old belts)
+        Platform = 8,            // stable continent under sedimentary cover
+        YoungOrogen = 9,         // active or recent mountain belt
+        Plateau = 10,            // young orogen on very thick crust (Tibet-like)
+        OldOrogen = 11,          // eroded mountain belt (Appalachian-like)
+        ContinentalArc = 12,     // volcanic arc on continental crust (Andean)
+        Rift = 13,               // continental divergent boundary
+        StrikeSlip = 14,         // continental transform
+    }
+
+    [Serializable]
+    public class TerrainDescriptorHeader
+    {
+        public const string CurrentContractVersion = "0.2.0";   // Experimental until the detail pass is approved
+        public string contractVersion = CurrentContractVersion;
+        /// <summary>The geology this was computed from (vertex order is the geology's).</summary>
+        public int vertexCount;
+        public string geologyStateHash;   // GeologicalHeader.stateHash
+        public float geologyTimeMyr;
+        public int plateCount, featureCount;
+    }
+
+    /// <summary>
+    /// Per-vertex terrain descriptors from the final detailing pass (FINAL_DETAIL_PASS.md §4.2, step 2a): what the
+    /// elevation function and finer LODs read instead of the raw geological indices. Vertex order and mesh are the
+    /// geology's. Saved as detail.bin.
+    /// </summary>
+    public sealed class TerrainDescriptors
+    {
+        public TerrainDescriptorHeader header = new TerrainDescriptorHeader();
+        /// <summary>Envelope of local relief (peak to valley over a few tens of km), km.</summary>
+        public float[] reliefAmplitudeKm;
+        /// <summary>Unit tangent: the grain of the terrain (ridges and valleys run along it). Sign arbitrary.</summary>
+        public float3[] fabricDirection;
+        /// <summary>0 = no grain (isotropic), 1 = strongly linear.</summary>
+        public float[] fabricStrength;
+        public byte[] terrainStyle;
+        /// <summary>Current full spreading rate at divergent boundaries, mm/yr (= km/Myr); 0 elsewhere.</summary>
+        public float[] spreadingRateMmYr;
+        /// <summary>Rigid plate of each vertex, fitted to the final velocities (index into <see cref="plateEuler"/>).</summary>
+        public int[] plate;
+        /// <summary>Per plate: Euler (angular velocity) vector, rad/Myr; surface velocity at unit position p = cross(ω, p).</summary>
+        public float3[] plateEuler;
+        /// <summary>Feature polylines on the unit sphere (ridges, transforms, fracture zones, trenches, arcs, ...).</summary>
+        public List<TerrainFeature> features = new List<TerrainFeature>();
+
+        public int VertexCount => reliefAmplitudeKm?.Length ?? 0;
+
+        public string Validate(int vertexCount)
+        {
+            string Check(Array a, string name) => a == null ? name + " missing" : a.Length != vertexCount ? $"{name} has {a.Length} entries, not {vertexCount}" : null;
+            return Check(reliefAmplitudeKm, nameof(reliefAmplitudeKm)) ?? Check(fabricDirection, nameof(fabricDirection))
+                ?? Check(fabricStrength, nameof(fabricStrength)) ?? Check(terrainStyle, nameof(terrainStyle))
+                ?? Check(spreadingRateMmYr, nameof(spreadingRateMmYr)) ?? Check(plate, nameof(plate))
+                ?? (plateEuler == null || plateEuler.Length != header.plateCount ? "plateEuler does not match plateCount" : null)
+                ?? (features == null || features.Count != header.featureCount ? "features do not match featureCount" : null);
+        }
+    }
+
+    /// <summary>detail.bin: <see cref="TerrainDescriptors"/> in the shared section container (magic "DEDETAIL").</summary>
+    public static class DetailFile
+    {
+        public const int FormatVersion = 1;
+        static readonly byte[] Magic = Encoding.ASCII.GetBytes("DEDETAIL");
+
+        public static void Write(string path, TerrainDescriptors d)
+        {
+            string err = d.Validate(d.header.vertexCount);
+            if (err != null) throw new InvalidDataException("terrain descriptors are inconsistent: " + err);
+            var w = new SectionWriter();
+            w.AddUtf8("header", JsonUtility.ToJson(d.header, true));
+            w.Add(nameof(d.reliefAmplitudeKm), SectionType.Float, d.reliefAmplitudeKm);
+            w.Add(nameof(d.fabricDirection), SectionType.Float3, d.fabricDirection);
+            w.Add(nameof(d.fabricStrength), SectionType.Float, d.fabricStrength);
+            w.Add(nameof(d.terrainStyle), SectionType.Byte, d.terrainStyle);
+            w.Add(nameof(d.spreadingRateMmYr), SectionType.Float, d.spreadingRateMmYr);
+            w.Add(nameof(d.plate), SectionType.Int, d.plate);
+            w.Add("plates.euler", SectionType.Float3, d.plateEuler);
+            int F = d.features.Count, total = 0;
+            foreach (var f in d.features) total += f.points.Count;
+            var type = new byte[F]; var pol = new byte[F]; var pl = new int[2 * F]; var start = new int[F + 1];
+            var pts = new float3[total]; var rate = new float[total];
+            for (int i = 0, k = 0; i < F; i++)
+            {
+                var f = d.features[i];
+                type[i] = (byte)f.type; pol[i] = unchecked((byte)f.polarity); pl[2 * i] = f.plateA; pl[2 * i + 1] = f.plateB;
+                start[i] = k;
+                for (int j = 0; j < f.points.Count; j++, k++) { pts[k] = (float3)f.points[j]; rate[k] = f.rate[j]; }
+                start[i + 1] = k;
+            }
+            w.Add("features.type", SectionType.Byte, type);
+            w.Add("features.polarity", SectionType.Byte, pol);
+            w.Add("features.plates", SectionType.Int, pl);
+            w.Add("features.start", SectionType.Int, start);
+            w.Add("features.points", SectionType.Float3, pts);
+            w.Add("features.rate", SectionType.Float, rate);
+            w.Write(path, Magic, FormatVersion);
+        }
+
+        public static TerrainDescriptors Read(string path)
+        {
+            var r = new SectionReader(path, Magic, FormatVersion, "detail file");
+            string json = r.Utf8("header");
+            if (json == null) throw new InvalidDataException("detail file has no header");
+            var d = new TerrainDescriptors { header = JsonUtility.FromJson<TerrainDescriptorHeader>(json) };
+            // Experimental contract: an older detail.bin is not migrated; the caller recomputes it from the geology
+            if (d.header.contractVersion != TerrainDescriptorHeader.CurrentContractVersion) return null;
+            d.reliefAmplitudeKm = r.Get<float>(nameof(d.reliefAmplitudeKm), SectionType.Float);
+            d.fabricDirection = r.Get<float3>(nameof(d.fabricDirection), SectionType.Float3);
+            d.fabricStrength = r.Get<float>(nameof(d.fabricStrength), SectionType.Float);
+            d.terrainStyle = r.Get<byte>(nameof(d.terrainStyle), SectionType.Byte);
+            d.spreadingRateMmYr = r.Get<float>(nameof(d.spreadingRateMmYr), SectionType.Float);
+            d.plate = r.Get<int>(nameof(d.plate), SectionType.Int);
+            d.plateEuler = r.Get<float3>("plates.euler", SectionType.Float3);
+            var type = r.Get<byte>("features.type", SectionType.Byte);
+            var pol = r.Get<byte>("features.polarity", SectionType.Byte);
+            var pl = r.Get<int>("features.plates", SectionType.Int);
+            var start = r.Get<int>("features.start", SectionType.Int);
+            var pts = r.Get<float3>("features.points", SectionType.Float3);
+            var rate = r.Get<float>("features.rate", SectionType.Float);
+            if (type == null || pol == null || pl == null || start == null || pts == null || rate == null)
+                throw new InvalidDataException("detail file has no features");
+            for (int i = 0; i < type.Length; i++)
+            {
+                var f = new TerrainFeature { type = (FeatureType)type[i], polarity = unchecked((sbyte)pol[i]), plateA = pl[2 * i], plateB = pl[2 * i + 1] };
+                for (int k = start[i]; k < start[i + 1]; k++) { f.points.Add(pts[k]); f.rate.Add(rate[k]); }
+                d.features.Add(f);
+            }
+            string err = d.Validate(d.header.vertexCount);
+            if (err != null) throw new InvalidDataException("detail file is inconsistent: " + err);
+            return d;
+        }
+    }
+}

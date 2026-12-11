@@ -210,6 +210,8 @@ Still **Open**: what the detailing pass produces and saves.
   - `geology.bin`: the geological snapshot. Written once, never changed.
   - `environment.json`: the Surface system's physical settings (`EnvironmentSettings`); view-only settings are not
     saved.
+  - `detail.bin` (added 2026-12-11, Experimental): the final detailing pass's terrain descriptors, fitted plates and feature polylines, in the same
+    section container (`SectionWriter`, magic `DEDETAIL`). See `Docs/World/FINAL_DETAIL_PASS.md` §4.2.1–4.2.2.
   - `terrain.json` (added 2026-12-11): the Surface system's terrain settings (`TerrainSettings`), which fix the shared
     elevation function and so the coastlines. See `Docs/World/FINAL_DETAIL_PASS.md` §3.1.
   - Later systems (player modifications and so on) add their own files, so frequent saves never rewrite the geology.

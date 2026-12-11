@@ -180,6 +180,21 @@ namespace PlanetGen.Surface
             version = ElevationFunction.Version, detailReliefKm = detailReliefKm, detailWavelengthKm = detailWavelengthKm
         };
 
+        [System.NonSerialized] Detail.TerrainDescriptors _finalDetail;
+
+        /// <summary>The final planet's terrain descriptors (detail.bin), or null when no final planet is shown.</summary>
+        public Detail.TerrainDescriptors FinalDetail => _planet != null && _planet.IsFinalized ? _finalDetail : null;
+
+        /// <summary>Set by the World system when a final planet is shown (Proceed or Load).</summary>
+        public void SetFinalDetail(Detail.TerrainDescriptors d)
+        {
+            _finalDetail = d;
+            FinalDetailChanged++;
+        }
+
+        /// <summary>Incremented whenever <see cref="SetFinalDetail"/> is called (for caches of maps built from it).</summary>
+        [System.NonSerialized] public int FinalDetailChanged;
+
         /// <summary>The terrain settings as JSON, for a saved world's terrain.json.</summary>
         public string ExportTerrainJson() => JsonUtility.ToJson(Terrain, true);
 
