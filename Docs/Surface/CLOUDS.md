@@ -252,7 +252,7 @@ PlanetTectonicsMesh.DisplayTimeMyr ───────────────
 - **New component** `PlanetClouds` in the `DiscountEden.Surface` assembly. It reads `PlanetEnvironment` (settings,
   climate state, sea level) and the planet. Tectonics is untouched (one-way coupling, decision 11.1 of the surface
   doc).
-- **Geography track:**
+- **Geography track** (as built in step 3, which differs in places from this outline; see section 5):
   - The Surface side keeps its own small track of geography maps, keyed by step and recorded as the run goes.
   - It is truncated and re-recorded when the run rewinds and branches.
   - During replay the map for the displayed time is looked up (the nearest earlier one; geography changes slowly).
@@ -348,7 +348,42 @@ PlanetTectonicsMesh.DisplayTimeMyr ───────────────
      - Retrograde rotation (tilt > 90°) is not shown: the displayed spin is always eastward.
      - The clock is in memory only: after a script reload it restarts from (time ÷ current rate).
    - Not checked by the user in the scene since the revision.
-3. **Geography track:** recording, rewind truncation, replay lookup.
+3. ✅ **Geography track** (Experimental, 2026-12-10). `GeographyTrack.cs` in Surface.
+   - `GeographyMapJob` (Burst): 128×64 equirectangular map in the planet's own frame (lon = atan2(z, x), lat = asin y,
+     the flat map's convention). Texel = half4 (elevation above sea level km, or raw elevation with no ocean; water
+     depth km; surface temperature K; 1 = had vertices, 0 = filled). Live vertices are averaged per texel; empty
+     texels (mostly near the poles) are filled along their row (longitude wraps), then from the nearest filled row.
+   - `GeographyTrack`: maps keyed by simulated time. One is kept every 10 Myr (`IntervalMyr`; geography moves less
+     than a texel in that time), plus the newest as a head that the next upload overwrites. An upload at an earlier
+     time drops everything after it (rewind, restart). `Find(time)` returns the two maps around a time and a blend
+     weight.
+   - `PlanetEnvironment` records at the end of each Natural-view upload, after its jobs complete (it reuses their
+     elevation, sea level, water depth and temperature), and not while the planet is rewinding (that re-simulates
+     states already recorded). API: `Geography`, `GeographyVersion`, `TryGetGeographyNow` (the displayed timeline
+     frame). Inspector: foldout "Geography track (cloud overlay)" with count, memory and a relief/temperature
+     preview of the map at the displayed time.
+   - Departures from 4.1: recorded by `PlanetEnvironment`, not a separate `PlanetClouds` component (it owns the fields
+     the map is built from); keyed by time, not step; blended, not nearest-earlier; one map per 10 Myr rather than
+     per replay frame, so memory is 64 KB per map, ~26 MB for a 4 Gyr run.
+   - Verified in the scene, live (seed 5423, ~25k vertices, 0–115 Myr):
+     - Compiles with no errors or warnings.
+     - Maps kept at 0.9, 11.6, 22.3, 33.0, 43.7 … Myr (batches are ~1.07 Myr), plus the head. The same times after
+       a script reload and a fresh run.
+     - Values plausible for the molten early planet: no ocean, temperature 944–1603 K, elevation −4.9 … 1.4 km;
+       ~91% of texels have vertices of their own.
+     - Seeking back to 43.7 Myr and rewinding there dropped the maps after 43.7; resuming recorded 54.4, 65.1 …
+       again. A lookup between maps blends (e.g. w = 0.83 at 52.5 Myr).
+     - Map job alone: 1.5 ms per map at 25k vertices (random positions, editor), once per uploaded batch, on the main
+       thread inside the Natural-view update. Tectonics jobs unchanged.
+   - Not yet checked: values once oceans form (~400 Myr), and the inspector preview by eye.
+   - Known limitations:
+     - Recorded only while the Natural view is shown. A run made with it off has no track (the clouds will then
+       have no geography until the view is turned on and the run re-advances).
+     - In memory only, like the replay: lost on script reload. After Clear the old maps stay until the next run's
+       first upload replaces them.
+     - Environment settings changed later do not change the stored maps (only the head is redrawn).
+     - Between kept maps the lookup blends, so the geography of a rewound-to time can differ slightly from the exact
+       state the run resumes from. It is replaced by the exact map at the first upload after the rewind.
 4. **Circulation and moisture fields** on the GPU (3.2, 3.3), with a debug view of the wind and moisture maps.
 5. **Cloud shell:** flow-map animation, storms, the early overcast deck, toggle.
 6. **Tuning and verification:**

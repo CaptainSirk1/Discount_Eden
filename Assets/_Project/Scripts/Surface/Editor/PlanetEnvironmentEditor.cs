@@ -62,7 +62,61 @@ namespace PlanetGen.Surface
                     EditorGUILayout.LabelField("Surface view update", $"{env.LastUpdateMs:F1} ms");
                 }
             }
+            DrawGeography(env);
         }
+
+        // ---------------------------------------------------------------- geography track (CLOUDS.md step 3)
+        static bool s_geoFold;
+        static int s_geoMode;   // 0 relief, 1 temperature
+        Texture2D _geoTex;
+        float _geoTexTime = float.NaN; int _geoTexVersion = -1, _geoTexMode = -1;
+
+        void DrawGeography(PlanetEnvironment env)
+        {
+            s_geoFold = EditorGUILayout.Foldout(s_geoFold, "Geography track (cloud overlay)", true);
+            if (!s_geoFold) return;
+            var g = env.Geography;
+            using (new EditorGUI.DisabledScope(true))
+                EditorGUILayout.LabelField("Maps", g.Count == 0 ? "none (recorded while the Natural view is shown)"
+                    : $"{g.Count}, newest {g.NewestTimeMyr:F0} Myr, {g.Bytes / (1024f * 1024f):F2} MB");
+            s_geoMode = GUILayout.Toolbar(s_geoMode, new[] { "Relief", "Temperature" });
+            if (!env.TryGetGeographyNow(out var a, out var b, out float w, out float t)) return;
+            if (_geoTex == null)
+                _geoTex = new Texture2D(GeographyMap.Width, GeographyMap.Height, TextureFormat.RGBA32, false)
+                { filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp, hideFlags = HideFlags.HideAndDontSave };
+            if (t != _geoTexTime || env.GeographyVersion != _geoTexVersion || s_geoMode != _geoTexMode)
+            {
+                var px = new Color32[GeographyMap.Texels];
+                for (int i = 0; i < px.Length; i++)
+                {
+                    Unity.Mathematics.float4 s = Unity.Mathematics.math.lerp((Unity.Mathematics.float4)a[i], (Unity.Mathematics.float4)b[i], w);
+                    px[i] = s_geoMode == 0 ? Relief(s) : Temperature(s.z);
+                }
+                _geoTex.SetPixels32(px); _geoTex.Apply(false);
+                _geoTexTime = t; _geoTexVersion = env.GeographyVersion; _geoTexMode = s_geoMode;
+            }
+            EditorGUILayout.LabelField($"At {t:F0} Myr" + (w > 0f && w < 1f ? $" (blend {w:F2})" : ""), EditorStyles.miniLabel);
+            var r = GUILayoutUtility.GetAspectRect(2f);
+            EditorGUI.DrawPreviewTexture(r, _geoTex);
+        }
+
+        static Color32 Relief(Unity.Mathematics.float4 s)
+        {
+            if (s.y > 0.001f) return Color.Lerp(new Color(0.35f, 0.55f, 0.85f), new Color(0.03f, 0.08f, 0.3f), Mathf.Clamp01(s.y / 6f));
+            float h = Mathf.Clamp01(s.x / 5f);
+            return h < 0.4f ? Color.Lerp(new Color(0.25f, 0.5f, 0.2f), new Color(0.6f, 0.5f, 0.3f), h / 0.4f)
+                            : Color.Lerp(new Color(0.6f, 0.5f, 0.3f), Color.white, (h - 0.4f) / 0.6f);
+        }
+
+        static Color32 Temperature(float k)
+        {
+            float c = k - 273.15f;   // −40 °C blue … 0 white … 40 °C red; above 100 °C toward yellow
+            if (c > 40f) return Color.Lerp(Color.red, Color.yellow, Mathf.Clamp01((c - 40f) / 500f));
+            return c < 0f ? Color.Lerp(Color.white, Color.blue, Mathf.Clamp01(-c / 40f))
+                          : Color.Lerp(Color.white, Color.red, c / 40f);
+        }
+
+        void OnDisable() { if (_geoTex != null) DestroyImmediate(_geoTex); }
 
         // the "now" and diagnostics rows change while the simulation plays
         public override bool RequiresConstantRepaint() => true;
