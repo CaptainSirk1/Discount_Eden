@@ -9,6 +9,12 @@ marks a recommendation for an item still Open.
 
 Questions listed as Open in section 6 stay open.
 
+**Cloud overlay paused (user decision 2026-12-10):** after seeing steps 4–5 in the scene, the user found seams and
+that "the overall effect just doesn't really serve the scene at this stage". For the tectonics phase it is replaced by
+ocean mist and an atmospheric tint (`ATMOSPHERE_VIEW.md`). Complex clouds wait until tectonics is finished. The planet
+parameters (section 2), the playback clock and the geography track (steps 1–3) stay in use. The record of steps 4–5
+below is kept for when cloud work resumes.
+
 Related: `SURFACE_COMPOSITION.md` (the Surface assembly, `PlanetEnvironment`, the climate stand-in and the Natural
 view, which this builds on). The cloud overlay comes **before** the later moisture/erosion pass, as a visual aid for
 climate.
@@ -442,7 +448,59 @@ PlanetTectonicsMesh.DisplayTimeMyr ───────────────
      - Lower-end GPUs will take several times longer per solve. If needed: fewer iterations with a longer step, or
        re-solving only the current season point on uploads.
      - The fields stay allocated while clouds are off (~2 MB); nothing is computed.
-5. **Cloud shell:** flow-map animation, storms, the early overcast deck. The toggle exists since step 4.
+5. ✅ **Cloud shell** (Experimental, 2026-12-10). `Shaders/Surface/CloudShell.shader`, shell code in
+   `PlanetClouds`.
+   - A transparent sphere (128 × 64 segments) at preview radius × (1 + 1.2 scale heights × exaggeration 10 / radius),
+     turned with `DisplayRotation`. It is drawn whenever the clouds are on and fields exist, including during replay,
+     over the Natural view or the debug preview.
+   - Per pixel:
+     - the two season points' fields, blended;
+     - **flow map:** two layers of 6-octave gradient noise with a low-frequency domain warp (filaments rather than
+       puffs). Each is carried along the wind for (phase − 0.5) of a 24 h weather cycle, and they are cross-faded half
+       a cycle apart. Each cycle gets new noise offsets (splitmix64 of the cycle index);
+     - **coverage:** the noise is spread to roughly uniform (logistic, k = 19, for its sd ≈ 0.09), so the share above
+       (1 − cover) ≈ the field's cover. Soft edges plus a thin haze where it is cloudy;
+     - **storms:** cells of 15° × 12°. Each latitude row drifts with its zonal-mean wind (8 samples), so a storm is
+       the same for every pixel and each pixel finds it exactly (±2 cells, ±1 row). Two staggered 5-day life
+       cycles, faded in and out. Mid-latitude storms (35–65°, more where air rises; radius 570–960 km) and rarer
+       tropical cyclones (8–25°, warm open ocean > 299 K; 250–450 km, stronger, with a clear eye). They twist the
+       noise counter-clockwise in the north and clockwise in the south, and add cover;
+     - **steam deck:** deck = smoothstep(0, 0.6, 1 − liquid share) × vapour (≥ 0.05 bar = full; 1 when runaway),
+       from the climate at the displayed time. It raises the cover; above 0.75 it becomes a banded overcast
+       (bands stretched along the latitude circles);
+     - **lighting:** the Natural view's sun with a soft terminator, 40% of its ambient, thicker cores brighter, and a
+       dimmed glow from below where the surface is above 800 K.
+   - Every time input (cycle phases, seeds) is computed on the CPU in double precision from the weather clock
+     (`PlanetEnvironment.WeatherHours`). The shader never sees a growing time value, and the same frame draws the same
+     clouds.
+   - Field changes made while tuning the shell (step 4 kernels):
+     - the tropical land share that shifts the rainy band is averaged over ±20° longitude (a per-meridian share made
+       vertical rain and cloud streaks once the season moved the band);
+     - the orographic slope uses a wide stencil (the bilinear height map's slope steps at every map texel);
+     - cover = min(0.05 + 0.65·smoothstep(0.5, 1, RH) + 0.25·min(rain / 8 mm/day, 1), 0.9) × (1 − 0.6·sinking):
+       the rainy band no longer saturates into solid white.
+   - Verified in the scene (seed 5423, ~25k vertices, animated run 0–1100 Myr; renders from a temporary camera):
+     - Compiles with no errors or warnings, shader and compute included.
+     - Steam era (58–300 Myr): full banded overcast, deck = 1. 368 Myr: deck 0.5; 405 Myr: 0.12; from ~750 Myr: 0.
+     - Ocean era (758–1100 Myr): separate cloud systems over the oceans, clear subtropics, dry continental
+       interiors, mid-latitude swirls and small tropical cyclones with eyes. Night side dark.
+     - Same frame, same clouds: with the visual spin at 0, a shell-only render at 899 Myr is bit-identical after
+       seeking to 500 Myr and back. With the spin on it differs, as it should: the spin runs on real time.
+     - Cost (RTX 5070, 1920×1080, planet ~70% of the height): +1.05 ms per frame with clouds on (12.60 vs
+       11.54 ms).
+   - Not yet checked:
+     - by the user, live in the scene view: motion speed and readability at 6 weather hours per second, the
+       cross-fade "breathing" of the flow cycle, the toggle;
+     - other planets (slow or fast rotation, high tilt);
+     - the tectonics state hash with clouds on (step 6).
+   - Known limitations:
+     - The flow-map cross-fade makes clouds morph a little every half cycle (12 weather hours = 2 s at 6 h/s).
+     - Storms drift with their row's mean wind, not the local wind.
+     - Cloud features are bounded by the 256 × 128 fields: coastline-aligned edges show where cover changes
+       sharply at a coast.
+     - No cloud shadows, limb glow or flat-map clouds (Open, 4.3).
+     - Cost on lower-end GPUs is several times higher. If needed: 5 octaves, or a precomputed zonal-mean wind
+       texture instead of the 8 samples per storm row.
 6. **Tuning and verification:**
    - the same displayed frame gives identical clouds after a rewind;
    - costs measured;

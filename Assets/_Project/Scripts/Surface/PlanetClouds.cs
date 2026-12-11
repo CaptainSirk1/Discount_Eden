@@ -42,6 +42,26 @@ namespace PlanetGen.Surface
         [Tooltip("Evaporation from land relative to open water.")]
         [Range(0f, 1f)] public float landEvaporation = 0.15f;
 
+        [Header("Shell (CLOUDS.md §4.3)")]
+        [Tooltip("Cloud height above the surface, in atmospheric scale heights (Earth: ~1.2 × 8.5 km ≈ 10 km).")]
+        [Range(0.2f, 4f)] public float altitudeScaleHeights = 1.2f;
+        [Tooltip("View only: vertical exaggeration of the cloud height. At true scale (1) clouds sit ~0.2% above an " +
+                 "Earth-sized surface and do not visibly separate from it.")]
+        [Range(1f, 50f)] public float altitudeExaggeration = 10f;
+        [Tooltip("View only: opacity of the thickest clouds.")]
+        [Range(0f, 1f)] public float opacity = 0.95f;
+        [Tooltip("Size of the largest cloud features, km. Each finer octave halves it.")]
+        [Range(300f, 8000f)] public float featureSizeKm = 2500f;
+        [Tooltip("Weather time over which the cloud pattern is carried along the wind before it is renewed, hours. " +
+                 "Longer: more coherent motion but more stretching where the wind shears.")]
+        [Range(2f, 96f)] public float flowCycleHours = 24f;
+        [Tooltip("Life of a storm in weather time, days (it fades in and out over it).")]
+        [Range(1f, 20f)] public float stormLifeDays = 5f;
+        [Tooltip("How far storms twist the clouds around their centre, radians at the centre. 0 = no storms.")]
+        [Range(0f, 6f)] public float stormStrength = 2.5f;
+        [Tooltip("Optional material for the shell. Empty: an automatic one using PlanetGen/CloudShell.")]
+        public Material cloudMaterial;
+
         [Tooltip("Compute shader of the fields (Shaders/Surface/CloudFields.compute).")]
         public ComputeShader fieldsShader;
 
@@ -94,14 +114,149 @@ namespace PlanetGen.Surface
         void OnDisable()
         {
             if (_planet != null) { _planet.DisplayClockChanged -= OnPlanetChanged; _planet.PreviewUploaded -= OnPlanetChanged; }
+            DestroyShell();
             Release();
         }
 
         void OnValidate() { _settingsHash = 0; }   // forces a new solve
 
-        void Update() => Refresh();
+        void Update() { Refresh(); UpdateShell(); }
 
-        void OnPlanetChanged(PlanetTectonicsMesh p) => Refresh();
+        void OnPlanetChanged(PlanetTectonicsMesh p) { Refresh(); UpdateShell(); }
+
+        // ---------------------------------------------------------------- shell (step 5)
+        GameObject _shell; Material _autoMaterial; Mesh _sphere;
+        /// <summary>Steam deck now (0 = none, 1 = full overcast), from the climate at the displayed time.</summary>
+        public float SteamDeck { get; private set; }
+
+        bool WantShell() => showClouds && isActiveAndEnabled && _planet != null && _planet.HasSimulation
+                            && _planet.showPreviewMesh && HasFields;
+
+        void UpdateShell()
+        {
+            if (!WantShell()) { DestroyShell(); return; }
+            EnsureShell();
+            float t = _planet.DisplayTimeMyr;
+            float hs = math.max(_env.ScaleHeightKmAt(t), 0.1f), rKm = math.max(_env.PhysicalRadiusKm, 1f);
+            float shell = _planet.previewRadius * (1f + altitudeScaleHeights * hs * altitudeExaggeration / rKm);
+            _shell.transform.localScale = Vector3.one * shell;
+            _shell.transform.localRotation = _planet.DisplayRotation;
+
+            // steam deck (§3.5): overcast while the water is still mostly vapour
+            var St = _env.ClimateAt(t, out var a, out _);
+            var c = SimpleClimate.StateAt(St, a.y);
+            float vapour = math.saturate(c.vapourBar / 0.05f);
+            SteamDeck = (c.runaway ? 1f : Smooth(0f, 0.6f, 1f - c.liquidFrac)) * vapour;
+
+            var m = _shell.GetComponent<MeshRenderer>().sharedMaterial;
+            m.SetTexture(Wind0Id, WindTexture(0)); m.SetTexture(Wind1Id, WindTexture(1));
+            m.SetTexture(Fields0Id, FieldsTexture(0)); m.SetTexture(Fields1Id, FieldsTexture(1));
+            m.SetTexture(GeoId, _geo);
+            m.SetFloat(SeasonWId, SeasonBlend);
+            m.SetFloat(RadiusMId, rKm * 1000f);
+            m.SetFloat(NoiseFreqId, rKm / math.max(featureSizeKm, 1f));
+            m.SetFloat(DeckId, SteamDeck);
+            m.SetFloat(OpacityId, opacity);
+            m.SetFloat(AmbientId, _env.ambient);
+            m.SetFloat(GlowId, _env.emissionExposure);
+            m.SetVector(SunDirId, _env.SunDirection);
+
+            // time inputs from the weather clock, in double precision: phases within the cycles and per-cycle seeds
+            double hours = _env.WeatherHours;
+            double s0 = hours / math.max(flowCycleHours, 0.1f), s1 = s0 + 0.5;
+            long c0 = (long)System.Math.Floor(s0), c1 = (long)System.Math.Floor(s1);
+            m.SetVector(FlowId, new Vector4((float)(s0 - c0), (float)(s1 - c1), flowCycleHours * 3600f, 0f));
+            m.SetVector(FlowOff0Id, Offset(c0 * 2));
+            m.SetVector(FlowOff1Id, Offset(c1 * 2 + 1));
+            double life = math.max(stormLifeDays, 0.1f) * 24.0;
+            double t0 = hours / life, t1 = t0 + 0.5;
+            long k0 = (long)System.Math.Floor(t0), k1 = (long)System.Math.Floor(t1);
+            m.SetVector(StormId, new Vector4((float)(t0 - k0), (float)(t1 - k1), (float)(life * 3600.0), stormStrength));
+            m.SetVector(StormSeedId, new Vector4(Offset(k0 * 2 + 7).x, Offset(k1 * 2 + 8).x, 0f, 0f));
+        }
+
+        static float Smooth(float a, float b, float x) { float t = math.saturate((x - a) / (b - a)); return t * t * (3f - 2f * t); }
+
+        /// <summary>Deterministic pseudo-random offset in [0, 64)³ for a cycle index (splitmix64).</summary>
+        static Vector4 Offset(long cycle)
+        {
+            ulong z = (ulong)cycle + 0x9E3779B97F4A7C15UL;
+            float Next()
+            {
+                z += 0x9E3779B97F4A7C15UL;
+                ulong x = z; x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9UL; x = (x ^ (x >> 27)) * 0x94D049BB133111EBUL; x ^= x >> 31;
+                return (x >> 40) / (float)(1UL << 24) * 64f;
+            }
+            return new Vector4(Next(), Next(), Next(), 0f);
+        }
+
+        void EnsureShell()
+        {
+            if (_shell != null) return;
+            _sphere = BuildSphere(128, 64);
+            _shell = new GameObject("Cloud Shell") { hideFlags = HideFlags.HideAndDontSave, layer = gameObject.layer };
+            _shell.transform.SetParent(transform, false);
+            _shell.AddComponent<MeshFilter>().sharedMesh = _sphere;
+            var r = _shell.AddComponent<MeshRenderer>();
+            r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            r.receiveShadows = false;
+            if (cloudMaterial != null) r.sharedMaterial = cloudMaterial;
+            else
+            {
+                if (_autoMaterial == null)
+                {
+                    var sh = Shader.Find("PlanetGen/CloudShell");
+                    if (sh != null) _autoMaterial = new Material(sh) { name = "Cloud Shell (auto)", hideFlags = HideFlags.HideAndDontSave };
+                }
+                r.sharedMaterial = _autoMaterial;
+            }
+        }
+
+        void DestroyShell()
+        {
+            if (_shell != null) SafeDestroy(_shell);
+            if (_sphere != null) SafeDestroy(_sphere);
+            if (_autoMaterial != null) SafeDestroy(_autoMaterial);
+            _shell = null; _sphere = null; _autoMaterial = null;
+        }
+
+        static Mesh BuildSphere(int lonSegs, int latSegs)
+        {
+            var v = new Vector3[(lonSegs + 1) * (latSegs + 1)];
+            for (int j = 0; j <= latSegs; j++)
+            {
+                float lat = -0.5f * Mathf.PI + Mathf.PI * j / latSegs;
+                for (int i = 0; i <= lonSegs; i++)
+                {
+                    float lon = 2f * Mathf.PI * i / lonSegs;
+                    v[j * (lonSegs + 1) + i] = new Vector3(Mathf.Cos(lat) * Mathf.Cos(lon), Mathf.Sin(lat), Mathf.Cos(lat) * Mathf.Sin(lon));
+                }
+            }
+            var tris = new int[lonSegs * latSegs * 6];
+            int n = 0;
+            for (int j = 0; j < latSegs; j++)
+                for (int i = 0; i < lonSegs; i++)
+                {
+                    int a = j * (lonSegs + 1) + i, b = a + 1, c = a + lonSegs + 1, d = c + 1;
+                    // outward-facing (clockwise seen from outside, Unity's front face)
+                    tris[n++] = a; tris[n++] = c; tris[n++] = b;
+                    tris[n++] = b; tris[n++] = c; tris[n++] = d;
+                }
+            var m = new Mesh { name = "Cloud Shell", hideFlags = HideFlags.HideAndDontSave, vertices = v, triangles = tris };
+            m.RecalculateNormals();
+            m.bounds = new Bounds(Vector3.zero, Vector3.one * 2.2f);
+            return m;
+        }
+
+        static readonly int Wind0Id = Shader.PropertyToID("_Wind0"), Wind1Id = Shader.PropertyToID("_Wind1"),
+                            Fields0Id = Shader.PropertyToID("_Fields0"), Fields1Id = Shader.PropertyToID("_Fields1"),
+                            GeoId = Shader.PropertyToID("_Geo"), SeasonWId = Shader.PropertyToID("_SeasonW"),
+                            RadiusMId = Shader.PropertyToID("_RadiusM"), NoiseFreqId = Shader.PropertyToID("_NoiseFreq"),
+                            DeckId = Shader.PropertyToID("_Deck"), OpacityId = Shader.PropertyToID("_Opacity"),
+                            AmbientId = Shader.PropertyToID("_Ambient"), GlowId = Shader.PropertyToID("_GlowExposure"),
+                            SunDirId = Shader.PropertyToID("_SunDir"), FlowId = Shader.PropertyToID("_Flow"),
+                            FlowOff0Id = Shader.PropertyToID("_FlowOff0"), FlowOff1Id = Shader.PropertyToID("_FlowOff1"),
+                            StormId = Shader.PropertyToID("_Storm"), StormSeedId = Shader.PropertyToID("_StormSeed");
 
         // ---------------------------------------------------------------- solve on demand
         /// <summary>Brings the fields up to date with what is shown. Cheap when nothing changed.</summary>

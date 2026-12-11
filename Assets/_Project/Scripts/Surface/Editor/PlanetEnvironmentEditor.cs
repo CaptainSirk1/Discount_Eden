@@ -53,6 +53,14 @@ namespace PlanetGen.Surface
                     : $"{c.liquidFrac * 100f:F0}%" + (c.frozen ? " (ice)" : " (liquid)"));
                 if (!float.IsNaN(env.SeaLevelKm) && env.OceanAreaFraction > 0f)
                     EditorGUILayout.LabelField("Oceans", $"{env.OceanAreaFraction * 100f:F0}% of the surface, sea level {env.SeaLevelKm:F2} km");
+                if (env.showAtmosphere)
+                {
+                    var look = env.AtmosphereLook;
+                    EditorGUILayout.LabelField("Atmosphere optical depth",
+                        $"molecules R {look.rayleighTau.x:G2} / G {look.rayleighTau.y:G2} / B {look.rayleighTau.z:G2}, haze {look.hazeTau:G2}   (Earth 0.05 / 0.1 / 0.22, ~0.1)");
+                    EditorGUILayout.LabelField("Ocean mist", $"{env.MistAmount * 100f:F0}%");
+                    EditorGUILayout.LabelField("Steam over basins", $"{env.SteamSeaAmount * 100f:F0}%");
+                }
 
                 var a = env.BulkAchieved; var u = env.BulkUnscaled;
                 if (a.Sum > 0f)
@@ -120,6 +128,34 @@ namespace PlanetGen.Surface
 
         // the "now" and diagnostics rows change while the simulation plays
         public override bool RequiresConstantRepaint() => true;
+
+        /// <summary>Draws the atmosphere toggle next to the planet's playback controls (user request 2026-12-10).</summary>
+        [InitializeOnLoad]
+        static class TopControls
+        {
+            static TopControls()
+            {
+                PlanetGen.Tectonics.MeshSim.EditorTools.PlanetTectonicsMeshEditor.DrawViewControls -= Draw;
+                PlanetGen.Tectonics.MeshSim.EditorTools.PlanetTectonicsMeshEditor.DrawViewControls += Draw;
+            }
+
+            static void Draw(PlanetGen.Tectonics.MeshSim.PlanetTectonicsMesh planet)
+            {
+                var env = planet.GetComponent<PlanetEnvironment>();
+                if (env == null) return;
+                EditorGUI.BeginChangeCheck();
+                bool on = EditorGUILayout.Toggle(new GUIContent("Atmosphere (visual)",
+                    "Show the atmosphere tint and the steam mist over the ocean basins. Visual only: it never affects the " +
+                    "simulation. Settings on Planet Environment (Natural view: atmosphere)."), env.showAtmosphere);
+                if (EditorGUI.EndChangeCheck())
+                {
+                    Undo.RecordObject(env, "Toggle atmosphere");
+                    env.showAtmosphere = on;
+                    EditorUtility.SetDirty(env);
+                    planet.MarkPreviewDirty();
+                }
+            }
+        }
 
         static string Format(Mix8 m)
             => $"{m.a.x * 100:F0}/{m.a.y * 100:F0}/{m.a.z * 100:F0}/{m.a.w * 100:F0}/{m.b.x * 100:F0}/{m.b.y * 100:F0}/{m.b.z * 100:F1}/{m.b.w * 100:F1} %";

@@ -116,6 +116,25 @@ namespace PlanetGen.Surface
         [Tooltip("View only: strength of the sun's reflection (glint) on open water. 1 = physical (2% Fresnel, calm sea).")]
         [Range(0f, 5f)] public float waterGlint = 1f;
 
+        [Header("Natural view: atmosphere (view only)")]
+        [Tooltip("Draw the atmosphere: a haze and limb glow tinted by the composition and pressure, and steam mist over " +
+                 "the ocean basins while the planet cools. Also on the planet inspector, next to the playback controls.")]
+        public bool showAtmosphere = true;
+        [Tooltip("View only: brightness of the atmosphere's scattered light. 1 = single scattering of the derived optical " +
+                 "depths.")]
+        [Range(0f, 3f)] public float atmosphereStrength = 0.7f;
+        [Tooltip("View only: vertical exaggeration of the atmosphere's height (4 scale heights × this, at most 6% of the radius). At true scale (1) " +
+                 "the limb is a hairline at planetary scale.")]
+        [Range(1f, 20f)] public float atmosphereHeightExaggeration = 1f;
+        [Tooltip("View only: strength of the steam blanket over the whole future ocean basin. It forms before the basins " +
+                 "cool to the boiling point, so the water appears beneath it, and clears as the oceans fill. 0 = none.")]
+        [Range(0f, 1f)] public float steamSea = 1f;
+        [Tooltip("View only: strength of the steam mist over the ocean basins (it follows the climate: builds as the basins " +
+                 "cool toward the boiling point, fades as the oceans fill). 0 = none.")]
+        [Range(0f, 1f)] public float oceanMist = 1f;
+        [Tooltip("Size of the mist patches, km.")]
+        [Range(100f, 3000f)] public float mistPatchKm = 900f;
+
         [Header("Natural view: sub-vertex detail")]
         [Tooltip("View only: amplitude of the relief detail added between vertices, km (sd ≈ 0.3 × this). Shapes the " +
                  "coastline across triangles and bump-maps the land. 0 = coastlines follow the mesh.")]
@@ -257,7 +276,11 @@ namespace PlanetGen.Surface
         // the timeline's clock moved: follow it in the same frame as the planet's own objects
         void OnDisplayClockChanged(PlanetTectonicsMesh planet)
         {
-            if (FollowTimeline() && _go != null && WantView(planet)) UpdateMaterial();
+            if (FollowTimeline())
+            {
+                if (_go != null && WantView(planet)) UpdateMaterial();
+                UpdateAtmosphere();
+            }
         }
 
         /// <summary>Climate at time t from the cached history: settings with the CO₂ of that time, and the history rows
@@ -360,6 +383,7 @@ namespace PlanetGen.Surface
         }
         // water state of the last redraw, for the shader (linear colours)
         float _matSeaLevel = -1e6f, _matPhysRadiusKm = 6371f, _matPreviewRadius = 1f; bool _matFrozen;
+        float _matMist, _matSteamSea, _matMistLevel = -1e6f;   // ocean mist of the last redraw (amount 0..1, basin level km)
         float3 _matDeep, _matSky;
         static readonly int SunDirId = Shader.PropertyToID("_SunDir"), AmbientId = Shader.PropertyToID("_Ambient"),
                             ExposureId = Shader.PropertyToID("_EmissionExposure"),
@@ -395,6 +419,7 @@ namespace PlanetGen.Surface
                 _planet.SetDisplayRenderer(null);
             }
             DestroyView();
+            DestroyAtmosphere();
             if (_geoMap.IsCreated) _geoMap.Dispose();
             if (_geoAcc.IsCreated) _geoAcc.Dispose();
             DisposeHistory(); _histDirty = true;
@@ -433,6 +458,7 @@ namespace PlanetGen.Surface
             FollowTimeline();
             if (!WantView(_planet)) HideView();
             else if (_go != null) UpdateMaterial();
+            UpdateAtmosphere();
         }
 
         bool WantView(PlanetTectonicsMesh planet)
@@ -447,6 +473,7 @@ namespace PlanetGen.Surface
         // ---------------------------------------------------------------- view
         void OnPreviewUploaded(PlanetTectonicsMesh planet)
         {
+            UpdateAtmosphere();
             if (!WantView(planet)) { HideView(); return; }
             if (!planet.TryGetSurfaceView(out var view)) return;
             long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -549,6 +576,12 @@ namespace PlanetGen.Surface
             bool wet = _sea[0] > -1e5f;
             _matSeaLevel = _sea[0];
             SeaLevelKm = wet ? _sea[0] : float.NaN;
+            // ocean mist over the future basins (below the level the whole inventory would reach)
+            _matMistLevel = _sea[4];
+            _matMist = AtmosphereOptics.Mist(climate, histNow.y, S.waterKm3);
+            MistAmount = _matMist;
+            _matSteamSea = AtmosphereOptics.SteamSea(climate, histNow.y, S.waterKm3);
+            SteamSeaAmount = _matSteamSea;
             OceanAreaFraction = _sea[1];
             OceanVolumeKm3 = _sea[2];
 
@@ -663,7 +696,101 @@ namespace PlanetGen.Surface
             mat.SetFloat(CrackFreqId, _matPhysRadiusKm / Mathf.Max(magmaCrackCellKm, 1f));
             mat.SetFloat(MagmaDetailId, magmaDetail);
             mat.SetFloat(SeamId, natural && crackPersistence > 0f ? 1f : 0f);
+            mat.SetFloat(MistId, natural && showAtmosphere ? _matMist * oceanMist : 0f);
+            mat.SetFloat(SteamSeaId, natural && showAtmosphere ? _matSteamSea * steamSea : 0f);
+            mat.SetFloat(MistLevelId, _matMistLevel);
+            mat.SetFloat(MistFreqId, _matPhysRadiusKm / Mathf.Max(mistPatchKm, 1f));
+            // slow drift with the weather clock: one patch size per ~10 weather days
+            mat.SetFloat(MistPhaseId, (float)(WeatherHours / 240.0 % 1000.0));
         }
+
+        // ---------------------------------------------------------------- atmosphere shell (ATMOSPHERE_VIEW.md)
+        GameObject _atmoGO; Mesh _atmoMesh; Material _atmoMaterial;
+        /// <summary>Optical depths drawn now (climate at the displayed time).</summary>
+        public AtmosphereOptics.Look AtmosphereLook { get; private set; }
+        /// <summary>Ocean mist amount of the last redraw (0..1, before the view strength).</summary>
+        public float MistAmount { get; private set; }
+        /// <summary>Steam blanket over the future basins at the last redraw (0..1, before the steamSea setting).</summary>
+        public float SteamSeaAmount { get; private set; }
+
+        bool WantAtmosphere(PlanetTectonicsMesh planet)
+            => showAtmosphere && isActiveAndEnabled && planet != null && planet.HasSimulation && planet.showPreviewMesh;
+
+        void UpdateAtmosphere()
+        {
+            if (!WantAtmosphere(_planet)) { DestroyAtmosphere(); return; }
+            if (_atmoGO == null)
+            {
+                var sh = Shader.Find("PlanetGen/AtmosphereShell");
+                if (sh == null) return;
+                _atmoMaterial = new Material(sh) { name = "Atmosphere Shell (auto)", hideFlags = HideFlags.HideAndDontSave };
+                _atmoMesh = BuildSphere(96, 48);
+                _atmoGO = new GameObject("Atmosphere Shell") { hideFlags = HideFlags.HideAndDontSave, layer = gameObject.layer };
+                _atmoGO.transform.SetParent(transform, false);
+                _atmoGO.AddComponent<MeshFilter>().sharedMesh = _atmoMesh;
+                var r = _atmoGO.AddComponent<MeshRenderer>();
+                r.shadowCastingMode = ShadowCastingMode.Off; r.receiveShadows = false;
+                r.sharedMaterial = _atmoMaterial;
+            }
+            float t = _planet.DisplayTimeMyr;
+            var St = ClimateAt(t, out var a, out _);
+            var c = SimpleClimate.StateAt(St, a.y);
+            var look = AtmosphereOptics.Compute(St.atmA, St.atmB, St.dryPressureBar, c.vapourBar, St.gravity);
+            AtmosphereLook = look;
+            float hs = PlanetBulk.ScaleHeightKm(c.tempK, PlanetBulk.MolarMassKgMol(St.atmA, St.atmB, St.dryPressureBar, c.vapourBar), St.gravity);
+            float rKm = Mathf.Max(RadiusKm, 1f);
+            float frac = Mathf.Clamp(4f * hs / rKm * atmosphereHeightExaggeration, 0.003f, 0.06f);
+            float rp = _planet.previewRadius;
+            _atmoGO.transform.localScale = Vector3.one * (rp * (1f + frac));
+            float s = transform.lossyScale.x;
+            _atmoMaterial.SetVector(AtmoCenterId, transform.position);
+            _atmoMaterial.SetVector(AtmoRadiiId, new Vector4(rp * s, rp * (1f + frac) * s, 0f, 0f));
+            _atmoMaterial.SetVector(AtmoRayleighId, new Vector4(look.rayleighTau.x, look.rayleighTau.y, look.rayleighTau.z, 0f));
+            _atmoMaterial.SetFloat(AtmoHazeId, look.hazeTau);
+            _atmoMaterial.SetVector(AtmoHazeColourId, new Vector4(look.hazeColour.x, look.hazeColour.y, look.hazeColour.z, 0f));
+            _atmoMaterial.SetFloat(AtmoStrengthId, atmosphereStrength);
+            _atmoMaterial.SetVector(SunDirId, SunDirection);
+        }
+
+        void DestroyAtmosphere()
+        {
+            if (_atmoGO != null) SafeDestroy(_atmoGO);
+            if (_atmoMesh != null) SafeDestroy(_atmoMesh);
+            if (_atmoMaterial != null) SafeDestroy(_atmoMaterial);
+            _atmoGO = null; _atmoMesh = null; _atmoMaterial = null;
+        }
+
+        static Mesh BuildSphere(int lonSegs, int latSegs)
+        {
+            var v = new Vector3[(lonSegs + 1) * (latSegs + 1)];
+            for (int j = 0; j <= latSegs; j++)
+            {
+                float lat = -0.5f * Mathf.PI + Mathf.PI * j / latSegs;
+                for (int i = 0; i <= lonSegs; i++)
+                {
+                    float lon = 2f * Mathf.PI * i / lonSegs;
+                    v[j * (lonSegs + 1) + i] = new Vector3(Mathf.Cos(lat) * Mathf.Cos(lon), Mathf.Sin(lat), Mathf.Cos(lat) * Mathf.Sin(lon));
+                }
+            }
+            var tris = new int[lonSegs * latSegs * 6];
+            int n = 0;
+            for (int j = 0; j < latSegs; j++)
+                for (int i = 0; i < lonSegs; i++)
+                {
+                    int a = j * (lonSegs + 1) + i, b = a + 1, c = a + lonSegs + 1, d = c + 1;
+                    tris[n++] = a; tris[n++] = c; tris[n++] = b;
+                    tris[n++] = b; tris[n++] = c; tris[n++] = d;
+                }
+            var m = new Mesh { name = "Atmosphere Shell", hideFlags = HideFlags.HideAndDontSave, vertices = v, triangles = tris };
+            m.bounds = new Bounds(Vector3.zero, Vector3.one * 2.2f);
+            return m;
+        }
+
+        static readonly int MistId = Shader.PropertyToID("_Mist"), SteamSeaId = Shader.PropertyToID("_SteamSea"), MistLevelId = Shader.PropertyToID("_MistLevel"),
+                            MistFreqId = Shader.PropertyToID("_MistFreq"), MistPhaseId = Shader.PropertyToID("_MistPhase"),
+                            AtmoCenterId = Shader.PropertyToID("_Center"), AtmoRadiiId = Shader.PropertyToID("_Radii"),
+                            AtmoRayleighId = Shader.PropertyToID("_RayleighTau"), AtmoHazeId = Shader.PropertyToID("_HazeTau"),
+                            AtmoHazeColourId = Shader.PropertyToID("_HazeColour"), AtmoStrengthId = Shader.PropertyToID("_Strength");
 
         Light ResolveSun()
         {

@@ -35,12 +35,16 @@ void Geography(uint3 id : SV_DispatchThreadID)
     float4 g = GeoSample(uv);
     float ocean = saturate(g.y / 0.05);
     float land = max(g.x, 0) * (1 - ocean);
-    // share of land within ±30° along this meridian: drags the rainy band poleward over continents in summer (monsoon)
+    // share of land within ±30° latitude and ±20° longitude: drags the rainy band poleward over continents in summer
+    // (monsoon). Broad on purpose: a share that changes from one meridian to the next shifts the bands unevenly and
+    // streaks the rain along the meridians.
     float sum = 0, n = 0;
-    for (float v = 1.0 / 3.0; v <= 2.0 / 3.0; v += 1.0 / 96.0)
+    for (float du = -20.0 / 360.0; du <= 20.0 / 360.0 + 1e-4; du += 2.5 / 360.0)
+    for (float v = 1.0 / 3.0; v <= 2.0 / 3.0; v += 1.0 / 48.0)
     {
-        float4 s = GeoSample(float2(uv.x, v));
-        sum += 1 - saturate(s.y / 0.05); n += 1;
+        float wgt = 1 - abs(du) * 360.0 / 25.0;   // tent along longitude
+        float4 s = GeoSample(float2(uv.x + du, v));
+        sum += wgt * (1 - saturate(s.y / 0.05)); n += wgt;
     }
     _Geo[id.xy] = float4(land, ocean, g.z, sum / max(n, 1));
 }
@@ -109,11 +113,18 @@ void Lift(uint3 id : SV_DispatchThreadID)
     float latN = LatOf(UV(Wrap(c + int2(0, 1))).y), latS = LatOf(UV(Wrap(c - int2(0, 1))).y);
     float dyn = max(latN - latS, dp);
     float div = ((e.x - wst.x) / (2 * dl) + (nn.y * cos(latN) - ss.y * cos(latS)) / dyn) / (_RadiusM * cl);
-    // orographic: wind blowing up the land slope (heights km → m)
-    float hE = _GeoIn[Wrap(c + int2(1, 0))].x, hW = _GeoIn[Wrap(c - int2(1, 0))].x;
-    float hN = _GeoIn[Wrap(c + int2(0, 1))].x, hS = _GeoIn[Wrap(c - int2(0, 1))].x;
-    float dhdx = (hE - hW) * 1000 / (2 * dl * _RadiusM * cl);
-    float dhdy = (hN - hS) * 1000 / (dyn * _RadiusM);
+    // orographic: wind blowing up the land slope (heights km → m). Wide stencil (±2 texels, 3 rows/columns): the
+    // height comes from a bilinear map of half this resolution, whose slope is constant per map texel; a narrow
+    // difference would step at every map texel and streak the rain.
+    float hE = 0, hW = 0, hN = 0, hS = 0;
+    [unroll] for (int k = -1; k <= 1; k++)
+    {
+        hE += _GeoIn[Wrap(c + int2(2, k))].x; hW += _GeoIn[Wrap(c + int2(-2, k))].x;
+        hN += _GeoIn[Wrap(c + int2(k, 2))].x; hS += _GeoIn[Wrap(c + int2(k, -2))].x;
+    }
+    float latN2 = LatOf(UV(Wrap(c + int2(0, 2))).y), latS2 = LatOf(UV(Wrap(c - int2(0, 2))).y);
+    float dhdx = (hE - hW) / 3 * 1000 / (4 * dl * _RadiusM * cl);
+    float dhdy = (hN - hS) / 3 * 1000 / (max(latN2 - latS2, dp) * _RadiusM);
     float oro = w0.x * dhdx + w0.y * dhdy;
     _LiftOut[id.xy] = float4(w0.x, w0.y, -div * _ConvDepthM + oro, w0.w);
 }
@@ -178,7 +189,7 @@ void Finalize(uint3 id : SV_DispatchThreadID)
     float rh = m.x / max(qs, 1e-4);
     float pmm = m.y * 25 * 86400;   // q/s → mm/day (q = 1 ≈ 25 mm of column water)
     float sink = saturate(-w.z / 0.01);
-    float cover = saturate(0.05 + 0.8 * smoothstep(0.5, 1.0, rh) + 0.15 * pmm) * (1 - 0.6 * sink);
+    float cover = min(0.05 + 0.65 * smoothstep(0.5, 1.0, rh) + 0.25 * saturate(pmm / 8), 0.9) * (1 - 0.6 * sink);
     cover *= saturate(m.x * 20);    // no water, no clouds
     _FieldsOut[id.xy] = float4(cover, pmm, rh, m.x);
 }

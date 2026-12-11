@@ -1,5 +1,3 @@
-using PlanetGen.Tectonics.MeshSim;
-using PlanetGen.Tectonics.MeshSim.EditorTools;
 using UnityEditor;
 using UnityEngine;
 
@@ -57,32 +55,5 @@ namespace PlanetGen.Surface
         };
 
         public override bool RequiresConstantRepaint() => ((PlanetClouds)target).showClouds;
-    }
-
-    /// <summary>Draws the clouds toggle next to the planet's playback controls (user request 2026-12-10).</summary>
-    [InitializeOnLoad]
-    static class PlanetCloudsTopControls
-    {
-        static PlanetCloudsTopControls()
-        {
-            PlanetTectonicsMeshEditor.DrawViewControls -= Draw;
-            PlanetTectonicsMeshEditor.DrawViewControls += Draw;
-        }
-
-        static void Draw(PlanetTectonicsMesh planet)
-        {
-            var clouds = planet.GetComponent<PlanetClouds>();
-            if (clouds == null) return;
-            EditorGUI.BeginChangeCheck();
-            bool on = EditorGUILayout.Toggle(new GUIContent("Clouds (visual)",
-                "Show the cloud overlay. Visual only: it never affects the simulation, and follows the timeline when you " +
-                "scrub or rewind. Settings on the Planet Clouds component."), clouds.showClouds);
-            if (EditorGUI.EndChangeCheck())
-            {
-                Undo.RecordObject(clouds, "Toggle clouds");
-                clouds.showClouds = on;
-                EditorUtility.SetDirty(clouds);
-            }
-        }
     }
 }

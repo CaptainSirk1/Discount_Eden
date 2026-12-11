@@ -349,7 +349,6 @@ GameObject:
   - component: {fileID: 1331540391}
   - component: {fileID: 1331540390}
   - component: {fileID: 1331540392}
-  - component: {fileID: 1331540393}
   m_Layer: 0
   m_Name: Planet
   m_TagString: Untagged
@@ -369,7 +368,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 8577b0b5db8f14d47b75e2bd2961c2fd, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::PlanetGen.Tectonics.MeshSim.PlanetTectonicsMesh
-  seed: 5423
+  seed: 85673
   targetVertexCount: 20000
   capacityMultiplier: 2
   meshJitter: 0.15
@@ -399,7 +398,7 @@ MonoBehaviour:
   animateOnPlay: 0
   recordTimeline: 1
   replaySpeed: 4
-  displaySpinTurnsPerSecond: 0.039
+  displaySpinTurnsPerSecond: 0.035
   replayBudgetMB: 768
   checkpointIntervalMyr: 50
   checkpointBudgetMB: 512
@@ -582,6 +581,12 @@ MonoBehaviour:
   showWater: 1
   reliefExaggeration: 25
   waterGlint: 1
+  showAtmosphere: 1
+  atmosphereStrength: 0.7
+  atmosphereHeightExaggeration: 1
+  steamSea: 1
+  oceanMist: 1
+  mistPatchKm: 900
   detailReliefKm: 0.6
   detailWavelengthKm: 1500
   detailOctaves: 7
@@ -589,24 +594,6 @@ MonoBehaviour:
   magmaCrackCellKm: 300
   magmaDetail: 1
   crackPersistence: 1
---- !u!114 &1331540393
-MonoBehaviour:
-  m_ObjectHideFlags: 0
-  m_CorrespondingSourceObject: {fileID: 0}
-  m_PrefabInstance: {fileID: 0}
-  m_PrefabAsset: {fileID: 0}
-  m_GameObject: {fileID: 1331540389}
-  m_Enabled: 1
-  m_EditorHideFlags: 0
-  m_Script: {fileID: 11500000, guid: 67d217991102bee47b5c46ad0cfdc309, type: 3}
-  m_Name: 
-  m_EditorClassIdentifier: DiscountEden.Surface::PlanetGen.Surface.PlanetClouds
-  showClouds: 1
-  equatorPoleContrastK: 45
-  earthHadleyDeg: 30
-  moistureIterations: 300
-  landEvaporation: 0.15
-  fieldsShader: {fileID: 7200000, guid: 04c3b687dd601e041ac059baa5d36ee3, type: 3}
 --- !u!1660057539 &9223372036854775807
 SceneRoots:
   m_ObjectHideFlags: 0

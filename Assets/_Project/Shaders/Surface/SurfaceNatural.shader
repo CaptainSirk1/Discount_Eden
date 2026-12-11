@@ -40,6 +40,12 @@ Shader "PlanetGen/SurfaceNatural"
         [HideInInspector] _CrackFreq ("Crack frequency", Float) = 21
         [HideInInspector] _MagmaDetail ("Magma detail", Float) = 1
         [HideInInspector] _Seams ("Primordial seams", Float) = 1
+        // ocean mist (Docs/Surface/ATMOSPHERE_VIEW.md), set per redraw from the climate state
+        [HideInInspector] _Mist ("Mist amount", Float) = 0
+        [HideInInspector] _SteamSea ("Steam blanket over the basins", Float) = 0
+        [HideInInspector] _MistLevel ("Mist basin level km", Float) = -1000000
+        [HideInInspector] _MistFreq ("Mist frequency", Float) = 6
+        [HideInInspector] _MistPhase ("Mist drift", Float) = 0
     }
     SubShader
     {
@@ -63,6 +69,8 @@ Shader "PlanetGen/SurfaceNatural"
             float4 _WaterDeep, _SkyRefl, _SeaIce, _Absorb;   // linear; _Absorb: per metre
             // detail
             float _DetailFreq, _DetailOctaves, _DetailRelief, _DetailAlbedo, _BumpScale, _CrackFreq, _MagmaDetail, _Seams;
+            // ocean mist
+            float _Mist, _SteamSea, _MistLevel, _MistFreq, _MistPhase;
 
             struct appdata
             {
@@ -78,6 +86,7 @@ Shader "PlanetGen/SurfaceNatural"
                 float3 sph : TEXCOORD2;        // sphere normal (world)
                 float3 wpos : TEXCOORD3;
                 float4 detail : TEXCOORD4;     // material coordinate, elevation km
+                float3 dir : TEXCOORD5;        // direction in the planet frame (mist: fixed to the planet, not the plates)
             };
 
             v2f vert (appdata v)
@@ -93,6 +102,7 @@ Shader "PlanetGen/SurfaceNatural"
                 #endif
                 o.emission = v.emission;
                 o.detail = v.detail;
+                o.dir = normalize(v.vertex.xyz);
                 return o;
             }
 
@@ -252,6 +262,40 @@ Shader "PlanetGen/SurfaceNatural"
                 float Em = max(E.r, max(E.g, E.b));
                 if (Em > 0.0) E = Em * pow(saturate(E / Em), 1.8);
                 c += E * _EmissionExposure;
+
+                // ---- steam blanket: the whole future ocean basin (below the full-inventory sea level) under steam, ahead
+                // of condensation, so the water appears beneath it and is uncovered as the blanket clears. Ragged,
+                // slightly overspilling edge and cloud-like shading; drifts at half the mist speed.
+                [branch] if (_SteamSea > 0.001)
+                {
+                    float3 sd = normalize(i.dir);
+                    float3 sp = sd * (_MistFreq * 0.7) + float3(-0.5 * _MistPhase, 0.2 * _MistPhase, 0.4 * _MistPhase) + 3.3;
+                    float sfw = fwidth(sp.x) + fwidth(sp.y);
+                    float sn = SD_Fbm(sp, 6, 507u, sfw);                       // ~ -1..1
+                    float edge = saturate(0.5 + (_MistLevel - hKm) / 0.8 + 0.9 * sn);
+                    // thins from the edges inwards as it clears (the shallow margins open first)
+                    float depthK = saturate((_MistLevel - hKm) / 2.0);
+                    float clear = saturate((_SteamSea - 0.15 * (1.0 - depthK)) / 0.85);
+                    float dens = edge * saturate(clear * (0.9 + 0.35 * sn));
+                    float shade = 0.72 + 0.28 * saturate(0.5 + sn);            // cloud relief
+                    float3 steamLit = 0.86 * shade * (saturate(dot(s, L)) * day + 0.35 * _Ambient)
+                                    + E * _EmissionExposure * 0.35;
+                    c = lerp(c, steamLit, dens * 0.95);
+                }
+
+                // ---- ocean mist: steam over the (future) ocean basins, in patches that drift slowly; lit by the sun,
+                // and by the glow of the surface below while it is still hot
+                [branch] if (_Mist > 0.001)
+                {
+                    float basin = saturate((_MistLevel - hKm) / 0.4);
+                    float3 md = normalize(i.dir);
+                    float3 mp = md * _MistFreq + float3(_MistPhase, 0.37 * _MistPhase, -0.21 * _MistPhase);
+                    float mfw = fwidth(mp.x) + fwidth(mp.y);
+                    float mn = SD_Fbm(mp, 5, 505u, mfw) + 0.5 * SD_Fbm(mp * 0.31 + 7.1, 3, 506u, mfw * 0.31);
+                    float m = _Mist * basin * smoothstep(-0.05, 0.75, mn) * 0.6;
+                    float3 mistLit = 0.82 * (saturate(dot(s, L)) * day + 0.4 * _Ambient) + E * _EmissionExposure * 0.25;
+                    c = lerp(c, mistLit, m);
+                }
                 return half4(SoftClip(c), 1);
             }
             ENDCG
