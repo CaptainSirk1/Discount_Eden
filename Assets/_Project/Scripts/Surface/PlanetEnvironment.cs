@@ -1,3 +1,4 @@
+using PlanetGen.Tectonics;
 using PlanetGen.Tectonics.MeshSim;
 using Unity.Collections;
 using Unity.Jobs;
@@ -18,7 +19,12 @@ namespace PlanetGen.Surface
     public class PlanetEnvironment : MonoBehaviour
     {
         // ---------------------------------------------------------------- settings
-        [Header("Planet")]
+        // Inspector parent sections (FoldoutInspector; presentation only). "Saved" = exactly the fields a saved world
+        // keeps (EnvironmentSettings); nothing under "Display" is saved (view settings, plus the composition
+        // solver's iteration count).
+        const string SavedGroup = "Planet settings (saved with the world)";
+        const string DisplayGroup = "Display (not saved)";
+        [InspectorGroup("Planet", Parent = SavedGroup)]
         [Tooltip("Surface gravity, m/s² (Earth 9.81). Limited to what is plausible for the planet's radius (tectonics " +
                  "settings) and water inventory: from no iron core to a Mercury-like one. Core composition and mass follow " +
                  "from it (shown below).")]
@@ -34,12 +40,12 @@ namespace PlanetGen.Surface
                  "magnetic field (derived later).")]
         [Range(0f, 100f)] public float atmosphereLossPercentPerGyr = 2f;
 
-        [Header("Water")]
+        [InspectorGroup("Water", Parent = SavedGroup)]
         [Tooltip("Total water inventory in all phases, in Earth oceans (1 = 1.335e9 km³ of liquid water). Distinct from " +
                  "regional moisture, which a later climate system decides.")]
         [Min(0f)] public float waterInventoryEarthOceans = 1f;
 
-        [Header("Atmosphere")]
+        [InspectorGroup("Atmosphere", Parent = SavedGroup)]
         [Tooltip("Fills composition and surface pressure. Editing either afterwards switches this to Custom.")]
         public AtmospherePreset atmospherePreset = AtmospherePreset.EarlyEarth;
         [Tooltip("Pressure of the dry (non-condensing) atmosphere at the surface, bar. Water vapour comes on top of it " +
@@ -50,13 +56,13 @@ namespace PlanetGen.Surface
         public AtmosphereComposition atmosphere = AtmosphereComposition.EarlyEarth;
         [SerializeField, HideInInspector] AtmospherePreset _appliedPreset = AtmospherePreset.EarlyEarth;
 
-        [Header("Star")]
+        [InspectorGroup("Star", Parent = SavedGroup)]
         [Tooltip("Stellar flux at the planet, Earth = 1 (1361 W/m²). The young Sun was ~0.75.")]
         [Min(0f)] public float starFlux = 1f;
         [Tooltip("Bond albedo of the planet as a whole (clouds, ice, surface). Stand-in until a climate system exists.")]
         [Range(0f, 0.95f)] public float planetAlbedo = 0.3f;
 
-        [Header("Surface temperature")]
+        [InspectorGroup("Surface temperature", Parent = SavedGroup)]
         [Tooltip("Surface temperature at formation, °C (molten surface).")]
         public float initialSurfaceTemperatureC = 1500f;
         [Tooltip("Off: the equilibrium temperature follows from star, albedo and greenhouse (shown below). " +
@@ -72,7 +78,7 @@ namespace PlanetGen.Surface
                  "through red to black, and then fill with water. 1.8: oceans complete by ~500 Myr. 1 = one curve.")]
         [Range(1f, 5f)] public float basinCoolingFactor = 1.8f;
 
-        [Header("Weathering and carbon cycle")]
+        [InspectorGroup("Weathering and carbon cycle", Parent = SavedGroup)]
         [Tooltip("Silicate weathering draws CO₂ down into carbonates while liquid water exists (faster when warm); volcanic " +
                  "outgassing adds it back. Together they act as a thermostat. Off: CO₂ stays at its initial value.")]
         public bool carbonCycle = true;
@@ -82,12 +88,12 @@ namespace PlanetGen.Surface
                  "frozen or dry). Sets how quickly rock reddens (with O₂) and turns to clay.")]
         [Min(1f)] public float weatheringTimescaleMyr = 150f;
 
-        [Header("Crust composition (bulk, primary minerals)")]
+        [InspectorGroup("Crust composition (bulk, primary minerals)", Parent = SavedGroup)]
         [Tooltip("Relative amounts of the primary mineral groups in the bulk crust (normalised at use). Not the visible " +
                  "surface share. Secondary minerals emerge from the environment.")]
         public CrustComposition crust = CrustComposition.EarthLike;
 
-        [Header("Natural view")]
+        [InspectorGroup("Natural view", Parent = DisplayGroup)]
         [Tooltip("Draw the planet with the realism view instead of the tectonics debug colours. The flat map keeps the debug view.")]
         public bool showNaturalView = true;
         [Tooltip("Light that acts as the sun. Empty: the scene's sun (Lighting settings), else the first directional light.")]
@@ -116,7 +122,7 @@ namespace PlanetGen.Surface
         [Tooltip("View only: strength of the sun's reflection (glint) on open water. 1 = physical (2% Fresnel, calm sea).")]
         [Range(0f, 5f)] public float waterGlint = 1f;
 
-        [Header("Natural view: atmosphere (view only)")]
+        [InspectorGroup("Atmosphere look", Parent = DisplayGroup)]
         [Tooltip("Draw the atmosphere: a haze and limb glow tinted by the composition and pressure, and steam mist over " +
                  "the ocean basins while the planet cools. Also on the planet inspector, next to the playback controls.")]
         public bool showAtmosphere = true;
@@ -135,7 +141,7 @@ namespace PlanetGen.Surface
         [Tooltip("Size of the mist patches, km.")]
         [Range(100f, 3000f)] public float mistPatchKm = 900f;
 
-        [Header("Natural view: sub-vertex detail")]
+        [InspectorGroup("Sub-vertex detail", Parent = DisplayGroup)]
         [Tooltip("View only: amplitude of the relief detail added between vertices, km (sd ≈ 0.3 × this). Shapes the " +
                  "coastline across triangles and bump-maps the land. 0 = coastlines follow the mesh.")]
         [Range(0f, 3f)] public float detailReliefKm = 0.6f;

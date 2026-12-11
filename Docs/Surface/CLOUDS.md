@@ -376,8 +376,10 @@ PlanetTectonicsMesh.DisplayTimeMyr ───────────────
      - Measured: 3.4 ms at 25k vertices on the first call, including allocation (~1.5 ms after).
      - Saves ~1.5 ms per redraw and ~26 MB per 4 Gyr run.
      - Past geography, if it is ever needed again, can be rebuilt by rewinding to checkpoints.
-     - Inspector: foldout "Geography map" previews the current simulation state's map, rebuilt after each redraw only
-       while the foldout is open (so not while a run animates).
+     - ~~Inspector: foldout "Geography map" previews the current simulation state's map~~. **Moved 2026-12-11 (user
+       request):** the map is not used during tectonics, so it is built only for the final planet and shown as the
+       "Relief" and "Temperature" views of the Scene view's flat map overlay (`Surface/Editor/GeographyMapViews.cs`,
+       registered through `TectonicsMapOverlay.RegisterView`).
      The record below describes the original track.
    - `GeographyMapJob` (Burst): 128×64 equirectangular map in the planet's own frame (lon = atan2(z, x), lat = asin y,
      the flat map's convention). Texel = half4 (elevation above sea level km, or raw elevation with no ocean; water

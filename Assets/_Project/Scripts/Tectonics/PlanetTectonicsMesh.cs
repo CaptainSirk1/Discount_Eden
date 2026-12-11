@@ -24,8 +24,11 @@ namespace PlanetGen.Tectonics.MeshSim
     public class PlanetTectonicsMesh : MonoBehaviour
     {
         static MeshSettings D => MeshSettings.D;
+        // inspector parent sections (FoldoutInspector); presentation only
+        const string AdvancedGroup = "Advanced simulation";
+        const string DisplayGroup = "Display, playback and debug";
 
-        [Header("Seed & Resolution")]
+        [InspectorGroup("Seed & Resolution")]
         public int seed = D.seed;
         [Tooltip("Approximate starting vertex count. Snapped to a geodesic sphere (10 n² + 2 vertices).")]
         [Range(500, 200000)] public int targetVertexCount = D.targetVertexCount;
@@ -38,7 +41,7 @@ namespace PlanetGen.Tectonics.MeshSim
         [Tooltip("km. Physical radius used by the simulation (erosion), km³ readouts and the export. Does not change the preview size.")]
         public float physicalRadiusKm = D.physicalRadiusKm;
 
-        [Header("Initial Crust")]
+        [InspectorGroup("Initial Crust")]
         [Tooltip("True: near-uniform primordial crust; continents must differentiate. False: noise-seeded continents (testing).")]
         public bool uniformInitialCrust = D.uniformInitialCrust;
         [Tooltip("Uniform mode: starting thickness, km.")]
@@ -58,7 +61,7 @@ namespace PlanetGen.Tectonics.MeshSim
         [Tooltip("Normal continental thickness, km (crust fraction 1).")]
         public float continentThicknessKm = D.continentThicknessKm;
 
-        [Header("Planetary Cooling")]
+        [InspectorGroup("Planetary Cooling", Parent = AdvancedGroup)]
         [Tooltip("Global thermal age G(t) = max * (1 - exp(-t / timescale)); thermal age = geological age + G.")]
         public bool enablePlanetaryCooling = D.enablePlanetaryCooling;
         public float planetaryCoolingTimescaleMyr = D.planetaryCoolingTimescaleMyr;
@@ -66,13 +69,13 @@ namespace PlanetGen.Tectonics.MeshSim
         [Tooltip("Thermal age at which crust is half as strong as it can get: strength = T / (T + ref).")]
         public float thermalStrengthRefMyr = D.thermalStrengthRefMyr;
 
-        [Header("Time")]
+        [InspectorGroup("Time")]
         public float totalTimeMyr = D.totalTimeMyr;
         [Tooltip("0 = automatic: largest step that keeps vertices from moving more than maxStepFraction of an edge.")]
         public float stepMyr = D.stepMyr;
         [Range(0.05f, 0.5f)] public float maxStepFraction = D.maxStepFraction;
 
-        [Header("Animation")]
+        [InspectorGroup("Animation", Parent = DisplayGroup)]
         [Tooltip("With Run Ahead off: simulated Myr per second the animation is paced to.")]
         public float animMyrPerSecond = 100f;
         [Tooltip("On: Animate simulates as fast as it can. Off: the simulation is paced to animMyrPerSecond.")]
@@ -82,7 +85,7 @@ namespace PlanetGen.Tectonics.MeshSim
         public bool liveTuning = true;
         public bool animateOnPlay = false;
 
-        [Header("Timeline")]
+        [InspectorGroup("Timeline", Parent = DisplayGroup)]
         [Tooltip("Record the planet as drawn at every step (replay) and the simulation state at intervals (checkpoints), so the run can be replayed, scrubbed and rewound to any step. Costs a redraw per step while simulating.")]
         public bool recordTimeline = true;
         [Tooltip("Replay speed, as a multiple of the speed the simulation ran at.")]
@@ -97,7 +100,7 @@ namespace PlanetGen.Tectonics.MeshSim
         [Tooltip("Memory for checkpoints, MB (~5.5 MB each at 20k vertices). Past it every other checkpoint is dropped and the interval doubles.")]
         [Min(16)] public int checkpointBudgetMB = 512;
 
-        [Header("Preview Mesh")]
+        [InspectorGroup("Preview Mesh", Parent = DisplayGroup)]
         [Tooltip("Display radius of the preview mesh and gizmos, in scene units. Display only: the simulation uses physicalRadiusKm.")]
         [UnityEngine.Serialization.FormerlySerializedAs("planetRadiusKm")]
         public float previewRadius = 10f;
@@ -107,7 +110,7 @@ namespace PlanetGen.Tectonics.MeshSim
         public Color wireColor = new Color(0f, 0f, 0f, 0.35f);
         public Material wireMaterial;
 
-        [Header("Mesh Rules (x target edge length)")]
+        [InspectorGroup("Mesh Rules (x target edge length)", Parent = AdvancedGroup)]
         [Range(1.2f, 2.5f)] public float maxEdgeLength = D.maxEdgeLength;
         [Range(0.2f, 0.8f)] public float minEdgeLength = D.minEdgeLength;
         [Range(0.3f, 0.79f)] public float compressionMergeLength = D.compressionMergeLength;
@@ -116,7 +119,7 @@ namespace PlanetGen.Tectonics.MeshSim
         [Range(0f, 0.3f)] public float relaxation = D.relaxation;
         [Range(8, 24)] public int maxValence = D.maxValence;
 
-        [Header("Compression")]
+        [InspectorGroup("Compression", Parent = AdvancedGroup)]
         [Range(0.5f, 1.2f)] public float barrierStart = D.barrierStart;
         public float barrierStiffness = D.barrierStiffness;
         public float barrierAgeFactor = D.barrierAgeFactor;
@@ -127,7 +130,7 @@ namespace PlanetGen.Tectonics.MeshSim
         [Tooltip("Gravity-lock thickness, and the thickness above which crustal roots delaminate.")]
         public float maxThicknessKm = D.maxThicknessKm;
 
-        [Header("Crustal Strength (spring solve + rigid blocks)")]
+        [InspectorGroup("Crustal Strength (spring solve + rigid blocks)", Parent = AdvancedGroup)]
         [Tooltip("Solve an edge-spring network for velocity each step, so strength acts across whole regions. Off: local constraint passes only (old behaviour).")]
         public bool enableStrengthSolve = D.enableStrengthSolve;
         [Tooltip("Rad. Length over which intact, cold continental crust resists strain in the spring network.")]
@@ -148,7 +151,7 @@ namespace PlanetGen.Tectonics.MeshSim
         [Range(0.05f, 1f)] public float rigidBlockDamageLimit = D.rigidBlockDamageLimit;
         [Range(1, 200)] public int rigidBlockMinVertices = D.rigidBlockMinVertices;
 
-        [Header("Extension Resistance & Damage")]
+        [InspectorGroup("Extension Resistance & Damage", Parent = AdvancedGroup)]
         public bool enableExtensionResistance = D.enableExtensionResistance;
         [Tooltip("Local constraint passes only (strength solve off): max fraction of opening removed per pass.")]
         [Range(0f, 1f)] public float extensionStiffness = D.extensionStiffness;
@@ -172,7 +175,7 @@ namespace PlanetGen.Tectonics.MeshSim
         [Tooltip("Damage at which stretched buoyant edges split as new rift crust instead of being refined.")]
         [Range(0.05f, 1f)] public float riftDamageThreshold = D.riftDamageThreshold;
 
-        [Header("Material Budget")]
+        [InspectorGroup("Material Budget", Parent = AdvancedGroup)]
         [Tooltip("Consumed slab volume leaves the crust. Off: conservative test mode.")]
         public bool enableSubductionSink = D.enableSubductionSink;
         [Tooltip("Rift / ridge splits create new crust. Off: every split is plain refinement.")]
@@ -202,7 +205,7 @@ namespace PlanetGen.Tectonics.MeshSim
         [Tooltip("Km of felsic column at which crust counts as buoyant (crust type 0.5) however thin it is. 0 = thickness only.")]
         public float felsicBuoyantColumnKm = D.felsicBuoyantColumnKm;
 
-        [Header("Convection")]
+        [InspectorGroup("Convection", Parent = AdvancedGroup)]
         public float convectionStrength = D.convectionStrength;
         [Range(0.5f, 3f)] public float convectionRadiusScale = D.convectionRadiusScale;
         [Range(0.3f, 1.5f)] public float plumeThreshold = D.plumeThreshold;
@@ -224,7 +227,7 @@ namespace PlanetGen.Tectonics.MeshSim
         [Tooltip("Lower bound on the RMS divisor of the vigour normalisation. Small values let per-step noise be amplified into hot/cold flicker once the cells' raw temperatures converge (0.001 = behaviour before the lifecycle).")]
         public float convectionSpreadFloor = D.convectionSpreadFloor;
 
-        [Header("Convection Lifecycle (Experimental)")]
+        [InspectorGroup("Convection Lifecycle (Experimental)", Parent = AdvancedGroup)]
         [Tooltip("Cells form, stay active for a variable time, decline, go dormant and re-form elsewhere. Off = immortal cells (behaviour before the lifecycle).")]
         public bool enableConvectionLifecycle = D.enableConvectionLifecycle;
         [Tooltip("Mean duration of a cell's active phase, Myr.")]
@@ -238,7 +241,7 @@ namespace PlanetGen.Tectonics.MeshSim
         [Tooltip("Spawn placement: 0 = new cells form far from existing ones; higher values favour new upwellings under insulating (continental) crust.")]
         public float convectionSpawnInsulationBias = D.convectionSpawnInsulationBias;
 
-        [Header("Resistance & Coupling")]
+        [InspectorGroup("Resistance & Coupling", Parent = AdvancedGroup)]
         [Tooltip("Old crust divides the convective drive by up to (1 + this). Keep small: rigidity comes from the strength solve.")]
         public float ageResistance = D.ageResistance;
         public float ageSaturationMyr = D.ageSaturationMyr;
@@ -250,26 +253,26 @@ namespace PlanetGen.Tectonics.MeshSim
         [Range(2, 16)] public int constraintPasses = D.constraintPasses;
         public float slabPull = D.slabPull;
 
-        [Header("Subduction & Divergence")]
+        [InspectorGroup("Subduction & Divergence", Parent = AdvancedGroup)]
         public float subductThicknessDiffKm = D.subductThicknessDiffKm;
         public float subductDensityDiff = D.subductDensityDiff;
         [Tooltip("Opening speed (fraction of velocityReference) above which a split oceanic edge is a ridge.")]
         public float riftOpenThreshold = D.riftOpenThreshold;
 
-        [Header("Terrain Accumulators")]
+        [InspectorGroup("Terrain Accumulators", Parent = AdvancedGroup)]
         [Range(0f, 1f)] public float overridingThickening = D.overridingThickening;
         public float orogenyGain = D.orogenyGain;
         public float orogenyDecayMyr = D.orogenyDecayMyr;
         public float arcGain = D.arcGain;
         public float arcDecayMyr = D.arcDecayMyr;
 
-        [Header("Fault Classification")]
+        [InspectorGroup("Fault Classification", Parent = AdvancedGroup)]
         public float velocityReference = D.velocityReference;
         public float faultThreshold = D.faultThreshold;
         public float faultMemoryMyr = D.faultMemoryMyr;
         public float transformDominance = D.transformDominance;
 
-        [Header("Debug")]
+        [InspectorGroup("Debug", Parent = DisplayGroup)]
         public MeshDebugView debugView = MeshDebugView.Elevation;
         public bool drawGizmos = true;
         public bool drawConvection = true;

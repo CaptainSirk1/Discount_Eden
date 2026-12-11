@@ -223,8 +223,24 @@ Still **Open**: what the detailing pass produces and saves.
   `TectonicSurfaceView` from a snapshot, rebuilding volume as thickness × dual area with the simulation's area rule.
 - World (`DiscountEden.World`, new assembly; namespace `PlanetGen.World`): `WorldStore` (folder, manifest),
   `PlanetFinalizer` (Proceed and Load) and an empty `FinalDetailPass`. Its editor assembly adds the "Proceed with this
-  Planet" button (with a confirmation) and "Load saved planet…" to the top of the planet inspector.
-- Not implemented yet: the sampler (section 2, item 4); a mechanical `generationVersion` reference run (section 5.1).
+  Planet" button (with a confirmation) and "Load saved planet…" to the planet inspector's control box (hook
+  `PlanetTectonicsMeshEditor.DrawPlanetActions`). A final planet gets its own *Final planet* box instead of the
+  simulation controls: the saved world's name and summary, Show saved files, Load, Start a new planet, Clear.
+- **Sampler** (section 2, item 4; Experimental, 2026-12-11): `GeologySampler` (`GeologySampler.cs`).
+  `Sample(direction)` returns a `GeologicalSample` with every field, by the rules in section 3.
+  - Point location: a latitude–longitude grid (~4 vertices per cell) gives a start vertex, then a walk across
+    triangle edges. If the walk fails it falls back to a search of all triangles.
+  - Weights: central projection onto the triangle's plane, so values are continuous across edges.
+  - Managed code with no shared mutable state, so it is safe to call from several threads. A Burst version can
+    follow when an LOD system needs one.
+  - Verified on the 450 Myr test planet (23,717 vertices):
+    - Build: 21 ms.
+    - 200,000 random directions: ~2.9 µs per sample. Every value lies within its triangle's corner values; weights,
+      provenance, material coordinate, strike and tangent velocity all pass their checks.
+    - 3,000 points: the walk finds the same triangle as an exhaustive search every time.
+    - At the vertices themselves the sample equals the vertex value to within float precision: at most 4.3 m on
+      crust tens of km thick, which is about 1e-4 relative.
+- Not implemented yet: a mechanical `generationVersion` reference run (section 5.1).
 - **Verified 2026-12-11** (seed 52341, scene settings, ~24k vertices):
   - Round trip: all 19 arrays byte-identical after write and read, header identical. `geology.bin` 2.2–2.3 MB.
     Build 62 ms, write 210 ms, read 29 ms (300 Myr state).

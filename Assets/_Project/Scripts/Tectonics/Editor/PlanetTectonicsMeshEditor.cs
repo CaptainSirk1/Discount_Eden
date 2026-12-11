@@ -6,14 +6,18 @@ namespace PlanetGen.Tectonics.MeshSim.EditorTools
     [CustomEditor(typeof(PlanetTectonicsMesh))]
     public class PlanetTectonicsMeshEditor : UnityEditor.Editor
     {
-        static bool _showLedger = true, _showMechanics = true, _showTrends = true;
+        /// <summary>
+        /// Lets systems that build on the planet (e.g. the World system's Proceed and Load) draw their actions in the
+        /// planet's control box, without the tectonics assembly depending on them. Called in the Simulation box under
+        /// the progress bar, and in the Final planet box (the planet is then <see cref="PlanetTectonicsMesh.IsFinalized"/>).
+        /// </summary>
+        public static event System.Action<PlanetTectonicsMesh> DrawPlanetActions;
 
         /// <summary>
-        /// Lets view systems that build on the planet (e.g. the Surface cloud overlay) draw their toggles next to the
-        /// playback controls, without the tectonics assembly depending on them. Called inside the Simulation box, under
-        /// the visual spin slider.
+        /// Lets view systems (e.g. the Surface atmosphere) add a compact toggle to the View row, after the planet spin.
+        /// Draw one small control (e.g. a ToggleLeft with a fixed width): the row is a single horizontal line.
         /// </summary>
-        public static event System.Action<PlanetTectonicsMesh> DrawViewControls;
+        public static event System.Action<PlanetTectonicsMesh> DrawViewToggles;
 
         public override bool RequiresConstantRepaint()
         {
@@ -26,6 +30,8 @@ namespace PlanetGen.Tectonics.MeshSim.EditorTools
             var t = (PlanetTectonicsMesh)target;
 
             EditorGUILayout.Space(2);
+            if (t.IsFinalized) { FinalPlanetBox(t); SettingsSection(); return; }
+
             using (new EditorGUILayout.VerticalScope(EditorStyles.helpBox))
             {
                 EditorGUILayout.LabelField("Simulation", EditorStyles.boldLabel);
@@ -48,14 +54,6 @@ namespace PlanetGen.Tectonics.MeshSim.EditorTools
                         if (GUILayout.Button("Validate", GUILayout.Width(70))) t.ValidateMesh();
                     if (GUILayout.Button("Clear", GUILayout.Width(60))) t.Clear();
                 }
-                serializedObject.Update();
-                EditorGUILayout.PropertyField(serializedObject.FindProperty(nameof(PlanetTectonicsMesh.displaySpinTurnsPerSecond)),
-                    new GUIContent("Planet spin (visual)",
-                        "How fast the drawn planet turns, in turns per second of real time (also while paused, at any " +
-                        "playback speed). Purely visual: not the physical day length (Planet settings) and never read by " +
-                        "the simulation. 0 = no spin."));
-                serializedObject.ApplyModifiedProperties();
-                DrawViewControls?.Invoke(t);
 
                 Rect r = GUILayoutUtility.GetRect(18, 18, GUILayout.ExpandWidth(true));
                 string label = t.HasSimulation
@@ -63,33 +61,46 @@ namespace PlanetGen.Tectonics.MeshSim.EditorTools
                     : "No simulation";
                 EditorGUI.ProgressBar(r, t.Progress, label);
 
-                if (t.HasSimulation && t.recordTimeline) Timeline(t);
+                if (t.IsAnimating)
+                {
+                    bool behind = t.EffectiveMyrPerSecond < t.animMyrPerSecond * 0.9f;
+                    EditorGUILayout.LabelField($"Running at {t.EffectiveMyrPerSecond:F0} Myr/s" + (behind ? "  (sim-limited)" : ""), EditorStyles.miniLabel);
+                }
+                if (!string.IsNullOrEmpty(t.LastValidation))
+                    EditorGUILayout.HelpBox(t.LastValidation, t.LastValidation.StartsWith("OK") ? MessageType.Info : MessageType.Error);
+
+                DrawPlanetActions?.Invoke(t);
+                ViewRow(t);
+
+                if (t.HasSimulation && t.recordTimeline && FoldoutInspector.Section("Planet.Timeline", "Timeline")) Timeline(t);
 
                 if (t.HasSimulation)
                 {
                     var mini = EditorStyles.miniLabel;
-                    EditorGUILayout.LabelField(
-                        $"{t.VertexCount} verts / {t.TriangleCount} tris   ·   capacity {t.VertexCapacity}   ·   dt {t.LastStepMyr:F2} Myr", mini);
-                    EditorGUILayout.LabelField(
-                        $"+{t.TotalSplits} splits ({t.TotalRifts} rift)   -{t.TotalCollapses} collapses ({t.TotalSubducted} subducted)   ·   {t.TotalFlips} flips", mini);
-                    EditorGUILayout.LabelField(
-                        $"per Myr: {t.SplitsPerMyr:F1} split  {t.CollapsesPerMyr:F1} collapse  {t.FlipsPerMyr:F1} flip", mini);
-
-                    bool capOk = t.MaxEdgeRatio <= t.maxEdgeLength + 1e-3f;
                     var old = GUI.color;
-                    if (!capOk || t.InvertedTriangles > 0 || t.CapacityHits > 0) GUI.color = new Color(1f, 0.75f, 0.4f);
-                    EditorGUILayout.LabelField(
-                        $"edges {t.MinEdgeRatio:F2} – {t.MaxEdgeRatio:F2} x target (cap {t.maxEdgeLength:F2})   ·   " +
-                        $"{t.InvertedTriangles} inverted   ·   {t.CapacityHits} capacity hits", mini);
-                    GUI.color = old;
-
                     var dg = t.Diagnostics;
-                    EditorGUILayout.LabelField(
-                        $"global thermal age {dg.globalThermalAge:F0} Myr   ·   continents {dg.continentalAreaFrac * 100f:F1}% of surface, " +
-                        $"buoyant {dg.buoyantAreaFrac * 100f:F1}%   ·   mean continental thickness {dg.meanContinentalThickness:F1} km", mini);
+                    if (FoldoutInspector.Section("Planet.MeshStats", "Mesh and planet statistics"))
+                    {
+                        EditorGUILayout.LabelField(
+                            $"{t.VertexCount} verts / {t.TriangleCount} tris   ·   capacity {t.VertexCapacity}   ·   dt {t.LastStepMyr:F2} Myr", mini);
+                        EditorGUILayout.LabelField(
+                            $"+{t.TotalSplits} splits ({t.TotalRifts} rift)   -{t.TotalCollapses} collapses ({t.TotalSubducted} subducted)   ·   {t.TotalFlips} flips", mini);
+                        EditorGUILayout.LabelField(
+                            $"per Myr: {t.SplitsPerMyr:F1} split  {t.CollapsesPerMyr:F1} collapse  {t.FlipsPerMyr:F1} flip", mini);
 
-                    _showLedger = EditorGUILayout.Foldout(_showLedger, "Material ledger (10⁹ km³, cumulative)", true);
-                    if (_showLedger)
+                        bool capOk = t.MaxEdgeRatio <= t.maxEdgeLength + 1e-3f;
+                        if (!capOk || t.InvertedTriangles > 0 || t.CapacityHits > 0) GUI.color = new Color(1f, 0.75f, 0.4f);
+                        EditorGUILayout.LabelField(
+                            $"edges {t.MinEdgeRatio:F2} – {t.MaxEdgeRatio:F2} x target (cap {t.maxEdgeLength:F2})   ·   " +
+                            $"{t.InvertedTriangles} inverted   ·   {t.CapacityHits} capacity hits", mini);
+                        GUI.color = old;
+
+                        EditorGUILayout.LabelField(
+                            $"global thermal age {dg.globalThermalAge:F0} Myr   ·   continents {dg.continentalAreaFrac * 100f:F1}% of surface, " +
+                            $"buoyant {dg.buoyantAreaFrac * 100f:F1}%   ·   mean continental thickness {dg.meanContinentalThickness:F1} km", mini);
+                    }
+
+                    if (FoldoutInspector.Section("Planet.Ledger", "Material ledger (10⁹ km³, cumulative)"))
                     {
                         float rel = dg.crustVolume > 0f ? dg.residual / dg.crustVolume : 0f;
                         GUI.color = Mathf.Abs(rel) > 1e-4f ? new Color(1f, 0.6f, 0.4f) : old;
@@ -105,8 +116,7 @@ namespace PlanetGen.Tectonics.MeshSim.EditorTools
                                                    $"relaminated {dg.relaminated / 1e9f:F2})   felsic crust {dg.felsicAreaFrac * 100f:F1}% at {dg.felsicMeanThickness:F1} km", mini);
                     }
 
-                    _showMechanics = EditorGUILayout.Foldout(_showMechanics, "Mechanics", true);
-                    if (_showMechanics)
+                    if (FoldoutInspector.Section("Planet.Mechanics", "Mechanics"))
                     {
                         EditorGUILayout.LabelField(
                             $"damage mean {dg.meanDamage:F3} max {dg.maxDamage:F2}   ·   continents: mean {dg.continentalMeanDamage:F3}, " +
@@ -118,8 +128,7 @@ namespace PlanetGen.Tectonics.MeshSim.EditorTools
                             $"cells {dg.liveConvCells} live, {dg.convBirths} born, T {dg.minConvTemp:F2} .. {dg.maxConvTemp:F2} (mean |T| {dg.meanAbsConvTemp:F2})   ·   continental vertices subducted {t.ContinentalSubducted}", mini);
                     }
 
-                    _showTrends = EditorGUILayout.Foldout(_showTrends, "Trends over geological time", true);
-                    if (_showTrends && t.History.Count > 1)
+                    if (FoldoutInspector.Section("Planet.Trends", "Trends over geological time") && t.History.Count > 1)
                     {
                         Graph("continental volume (white) · felsic (sand) · crust (grey), 10⁹ km³", t,
                             d => d.continentalVolume / 1e9f, Color.white, d => d.felsicVolume / 1e9f, new Color(0.9f, 0.75f, 0.45f),
@@ -130,19 +139,57 @@ namespace PlanetGen.Tectonics.MeshSim.EditorTools
                             d => d.meanSpeed / Mathf.Max(t.velocityReference, 1e-6f), new Color(0.4f, 1f, 0.5f),
                             d => d.continentalMeanDamage, new Color(1f, 0.4f, 0.3f), null, Color.clear);
                     }
-
-                    if (t.IsAnimating)
-                    {
-                        bool behind = t.EffectiveMyrPerSecond < t.animMyrPerSecond * 0.9f;
-                        EditorGUILayout.LabelField($"Running at {t.EffectiveMyrPerSecond:F0} Myr/s" + (behind ? "  (sim-limited)" : ""), mini);
-                    }
-                    if (!string.IsNullOrEmpty(t.LastValidation))
-                        EditorGUILayout.HelpBox(t.LastValidation, t.LastValidation.StartsWith("OK") ? MessageType.Info : MessageType.Error);
                 }
             }
 
+            SettingsSection();
+        }
+
+        void SettingsSection()
+        {
             EditorGUILayout.Space(4);
-            DrawDefaultInspector();
+            EditorGUILayout.LabelField("Settings", EditorStyles.boldLabel);
+            FoldoutInspector.DrawGroupedProperties(serializedObject, "Planet");
+        }
+
+        /// <summary>A final planet: no simulation controls (tectonics has ended), just the World actions, a way out,
+        /// and the view row.</summary>
+        void FinalPlanetBox(PlanetTectonicsMesh t)
+        {
+            using (new EditorGUILayout.VerticalScope(EditorStyles.helpBox))
+            {
+                EditorGUILayout.LabelField("Final planet", EditorStyles.boldLabel);
+                DrawPlanetActions?.Invoke(t);
+                using (new EditorGUILayout.HorizontalScope())
+                {
+                    if (GUILayout.Button(new GUIContent("Start a new planet",
+                            "Leave the final planet (it stays saved) and animate a new simulation from the settings below.")))
+                        t.StartAnimation();
+                    if (GUILayout.Button(new GUIContent("Clear", "Leave the final planet (it stays saved)."), GUILayout.Width(60)))
+                        t.Clear();
+                }
+                ViewRow(t);
+            }
+        }
+
+        /// <summary>Visual-only controls on one line: planet spin plus any registered view toggles.</summary>
+        void ViewRow(PlanetTectonicsMesh t)
+        {
+            EditorGUILayout.Space(2);
+            using (new EditorGUILayout.HorizontalScope())
+            {
+                serializedObject.Update();
+                float lw = EditorGUIUtility.labelWidth;
+                EditorGUIUtility.labelWidth = 72;
+                EditorGUILayout.PropertyField(serializedObject.FindProperty(nameof(PlanetTectonicsMesh.displaySpinTurnsPerSecond)),
+                    new GUIContent("View: spin",
+                        "How fast the drawn planet turns, in turns per second of real time (also while paused, at any " +
+                        "playback speed). Purely visual: not the physical day length (Planet Environment) and never read " +
+                        "by the simulation. 0 = no spin."), GUILayout.MinWidth(160));
+                EditorGUIUtility.labelWidth = lw;
+                serializedObject.ApplyModifiedProperties();
+                DrawViewToggles?.Invoke(t);
+            }
         }
 
         static void Timeline(PlanetTectonicsMesh t)

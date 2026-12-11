@@ -7,16 +7,16 @@ using UnityEngine;
 namespace PlanetGen.World.EditorTools
 {
     /// <summary>
-    /// The "Proceed with this Planet" button and the saved-world controls, at the top of the planet inspector
-    /// (through <see cref="PlanetTectonicsMeshEditor.DrawViewControls"/>).
+    /// The "Proceed with this Planet" button and the saved-world controls, in the planet inspector's control box
+    /// (through <see cref="PlanetTectonicsMeshEditor.DrawPlanetActions"/>).
     /// </summary>
     [InitializeOnLoad]
     static class WorldEditorControls
     {
         static WorldEditorControls()
         {
-            PlanetTectonicsMeshEditor.DrawViewControls -= Draw;
-            PlanetTectonicsMeshEditor.DrawViewControls += Draw;
+            PlanetTectonicsMeshEditor.DrawPlanetActions -= Draw;
+            PlanetTectonicsMeshEditor.DrawPlanetActions += Draw;
         }
 
         static void Draw(PlanetTectonicsMesh planet)
@@ -25,8 +25,11 @@ namespace PlanetGen.World.EditorTools
             if (planet.IsFinalized)
             {
                 var h = planet.FinalSnapshot.header;
-                EditorGUILayout.HelpBox($"Final planet: seed {h.seed} at {h.timeMyr:0} Myr, {h.vertexCount} vertices. " +
-                                        "Tectonics has ended. Clear or start a new run to leave it.", MessageType.Info);
+                string name = string.IsNullOrEmpty(planet.finalSource) ? "unsaved" : Path.GetFileName(planet.finalSource);
+                EditorGUILayout.LabelField($"\"{name}\": seed {h.seed} at {h.timeMyr:0} Myr, {h.vertexCount} vertices",
+                    EditorStyles.wordWrappedMiniLabel);
+                EditorGUILayout.LabelField("Tectonics has ended. Start a new planet or Clear to leave it; it stays saved.",
+                    EditorStyles.wordWrappedMiniLabel);
                 using (new EditorGUILayout.HorizontalScope())
                 {
                     if (!string.IsNullOrEmpty(planet.finalSource) && GUILayout.Button("Show saved files"))

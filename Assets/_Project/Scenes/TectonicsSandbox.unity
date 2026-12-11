@@ -368,11 +368,11 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 8577b0b5db8f14d47b75e2bd2961c2fd, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::PlanetGen.Tectonics.MeshSim.PlanetTectonicsMesh
-  seed: 85673
+  seed: 52341
   targetVertexCount: 20000
   capacityMultiplier: 2
   meshJitter: 0.15
-  convectionPointCount: 12
+  convectionPointCount: 14
   convectionEvenness: 6
   physicalRadiusKm: 6371
   uniformInitialCrust: 1
@@ -567,7 +567,7 @@ MonoBehaviour:
     pyroxeneAmphibole: 18
     olivine: 3
     micas: 6
-    ironTitaniumOxides: 3.5
+    ironTitaniumOxides: 35
     sulfides: 0.5
   showNaturalView: 1
   sun: {fileID: 0}

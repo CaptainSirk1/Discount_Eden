@@ -47,8 +47,8 @@ last handoff (2026-12-09), the current state, and what is waiting on the user.
      longer pop in. It clears from the margins as the oceans fill. The user likes that the planet is all white for a
      while before the continents emerge.
    - Patchy drifting mist on top.
-   - The "Atmosphere (visual)" toggle sits at the top of the planet inspector
-     (`PlanetTectonicsMeshEditor.DrawViewControls` hook).
+   - The "Atmosphere" toggle sits in the planet inspector's View row
+     (`PlanetTectonicsMeshEditor.DrawViewToggles` hook; was `DrawViewControls` until 2026-12-11).
 6. **Geography map on demand** (`d8765a6`; CLOUDS.md step 3, "Superseded").
    - `PlanetEnvironment.TryBuildGeography(out map, out timeMyr)` builds a 128×64 map (elevation, water depth,
      temperature) of the current simulation state, for a later climate/weather system.
@@ -64,7 +64,7 @@ last handoff (2026-12-09), the current state, and what is waiting on the user.
      raise first:
      - what "selected" means for persistence (it touches the manual save format, item 3);
      - whether selection ends the simulation or allows branching.
-   - **Geological data export:** done 2026-12-11 except the sampler (see item 3).
+   - **Geological data export:** done 2026-12-11, including the sampler (`GeologySampler`; see item 3).
    - **Accessible generation settings:** a user-facing settings layer over the tectonics and planet parameters.
 2. **Timeline budgets** (Open, carried over): `replayBudgetMB` 768 and `checkpointBudgetMB` 512. Are these right for
    the 16 GB target?

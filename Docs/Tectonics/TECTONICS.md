@@ -122,7 +122,7 @@ Status labels follow CLAUDE.md: **Confirmed**, **Decided**, **Experimental**, **
 - ⬜ Calibrate each control so it moves its metric in one direction across seeds
 
 **Step 4: Geological output contract and historical selection**
-- 🔶 Implement the contract (2026-12-11): snapshot, file and loading done; the sampler is not
+- ✅ Implement the contract (2026-12-11, Experimental): snapshot, file, loading and the sampler (`GeologySampler`)
 - ✅ Timeline (2026-12-08/09, Experimental): a compressed visual replay of every step, full-state checkpoints every
   50 Myr, and a per-step settings log. Rewinding to any shown frame re-simulates from the nearest checkpoint and is
   bit-exact, also across live-tuning changes. See "Timeline: visual replay and checkpoints".
@@ -746,7 +746,7 @@ as last time, and evaluation order is unchanged.
 
 **Added 2026-12-10:** a playback clock and a visual-only planet spin, which belong to the timeline.
 - `PlaybackClock.cs` and `PlanetTectonicsMesh.PlaybackSeconds` / `DisplayRotation` / `DisplayClockChanged`.
-- Inspector: "Planet spin (visual)" under the playback buttons.
+- Inspector: "View: spin" in the View row of the planet's control box (with the Surface atmosphere toggle).
 - Neither is read by the simulation; state hashes are unaffected.
 - The spin is a viewport convenience on real time: it ignores pause and playback speed and does not rewind. It is
   separate from the planet's physical day length.
