@@ -210,6 +210,8 @@ Still **Open**: what the detailing pass produces and saves.
   - `geology.bin`: the geological snapshot. Written once, never changed.
   - `environment.json`: the Surface system's physical settings (`EnvironmentSettings`); view-only settings are not
     saved.
+  - `terrain.json` (added 2026-12-11): the Surface system's terrain settings (`TerrainSettings`), which fix the shared
+    elevation function and so the coastlines. See `Docs/World/FINAL_DETAIL_PASS.md` §3.1.
   - Later systems (player modifications and so on) add their own files, so frequent saves never rewrite the geology.
 - `geology.bin`: magic `DEGEOLOG`, format version, a table of contents (name, element type, count, offset, stored
   and raw length, CRC-32), then the sections, each Deflate-compressed (`System.IO.Compression`). Sections:

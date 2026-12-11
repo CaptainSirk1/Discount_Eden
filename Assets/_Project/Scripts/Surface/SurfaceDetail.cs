@@ -39,9 +39,22 @@ namespace PlanetGen.Surface
         /// <summary>Value noise in [−1, 1].</summary>
         public static float Value(float3 p, uint salt)
         {
-            float3 i = math.floor(p), f = p - i;
+            float3 i = math.floor(p);
+            return Lattice((int3)i, p - i, salt);
+        }
+
+        /// <summary>Value noise with the lattice position in double precision: the cell index is exact up to ~2e9
+        /// lattice units and the fraction is exact to float precision at any depth. Same values as
+        /// <see cref="Value(float3, uint)"/> wherever float can still resolve the position.</summary>
+        public static float Value(double3 p, uint salt)
+        {
+            double3 i = math.floor(p);
+            return Lattice((int3)i, (float3)(p - i), salt);
+        }
+
+        static float Lattice(int3 c, float3 f, uint salt)
+        {
             float3 u = f * f * f * (f * (f * 6f - 15f) + 10f);
-            int3 c = (int3)i;
             float x00 = math.lerp(Corner(c, salt), Corner(c + new int3(1, 0, 0), salt), u.x);
             float x10 = math.lerp(Corner(c + new int3(0, 1, 0), salt), Corner(c + new int3(1, 1, 0), salt), u.x);
             float x01 = math.lerp(Corner(c + new int3(0, 0, 1), salt), Corner(c + new int3(1, 0, 1), salt), u.x);
@@ -59,6 +72,40 @@ namespace PlanetGen.Surface
                 norm += amp; amp *= 0.5f; f *= 2f;
             }
             return norm > 0f ? sum / norm : 0f;
+        }
+
+        /// <summary>
+        /// Normaliser of the additive fbm: the total amplitude of infinitely many octaves (1 + 1/2 + 1/4 + …).
+        /// Unlike <see cref="Fbm"/>, which divides by the amplitude of the octaves drawn, this never changes with the
+        /// octave count, so a finer LOD only adds octaves and never rescales the coarser ones. Range within (−1, 1).
+        /// </summary>
+        public const float AdditiveNorm = 2f;
+
+        /// <summary>Additive fbm (see <see cref="AdditiveNorm"/>), float lattice. Matches the shader's SD_FbmAdditive
+        /// with no footprint fade. Loses precision past ~16 octaves at planetary frequencies; use the double version
+        /// there.</summary>
+        public static float FbmAdditive(float3 p, int octaves, uint salt)
+        {
+            float sum = 0f, amp = 1f, f = 1f;
+            for (int o = 0; o < octaves; o++)
+            {
+                sum += amp * Value(p * f, Salt + salt + (uint)o);
+                amp *= 0.5f; f *= 2f;
+            }
+            return sum / AdditiveNorm;
+        }
+
+        /// <summary>Additive fbm with the lattice position in double precision: the CPU reference at any depth
+        /// (octave o has lattice frequency 2^o, exact in double).</summary>
+        public static double FbmAdditive(double3 p, int octaves, uint salt)
+        {
+            double sum = 0.0, amp = 1.0, f = 1.0;
+            for (int o = 0; o < octaves; o++)
+            {
+                sum += amp * Value(p * f, Salt + salt + (uint)o);
+                amp *= 0.5; f *= 2.0;
+            }
+            return sum / AdditiveNorm;
         }
 
         /// <summary>Worley distances (F1, F2) in lattice units; one feature point per cell.</summary>
@@ -94,10 +141,7 @@ namespace PlanetGen.Surface
         public const uint RoughSalt = 222u;
         public const float RoughAmp = 0.12f;
 
-        /// <summary>Relief detail (km) at a material coordinate, as the view uses it (unfiltered).
-        /// frequency = physical radius / largest wavelength.</summary>
-        public static float ReliefKm(float3 materialCoord, float frequency, int octaves, float amplitudeKm)
-            => amplitudeKm * Fbm(math.normalize(materialCoord) * frequency, octaves, ReliefSalt);
+        // Relief detail: see ElevationFunction (the shared, versioned elevation function).
     }
 
     /// <summary>Per vertex: the detail channel the shader interpolates, (material coordinate, elevation km).

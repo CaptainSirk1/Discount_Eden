@@ -43,6 +43,22 @@ float SD_Fbm(float3 p, int octaves, uint salt, float footprint)
     return norm > 0.0 ? sum / norm : 0.0;
 }
 
+// Additive fbm: normalised by the amplitude of infinitely many octaves (SurfaceDetail.AdditiveNorm = 2), so adding
+// octaves never rescales the coarser ones. Used for the relief (the elevation function, ElevationFunction.cs). Faded
+// octaves contribute 0 (the mean), as in SD_Fbm.
+#define SD_ADDITIVE_NORM 2.0
+float SD_FbmAdditive(float3 p, int octaves, uint salt, float footprint)
+{
+    float sum = 0.0, amp = 1.0, f = 1.0;
+    [loop] for (int o = 0; o < octaves; o++)
+    {
+        float w = saturate(2.0 - 4.0 * footprint * f);
+        if (w > 0.0) sum += w * amp * SD_Value(p * f, SD_SALT + salt + (uint)o);
+        amp *= 0.5; f *= 2.0;
+    }
+    return sum / SD_ADDITIVE_NORM;
+}
+
 float2 SD_Worley(float3 p, uint salt)
 {
     float3 i = floor(p);

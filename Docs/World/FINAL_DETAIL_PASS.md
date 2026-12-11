@@ -56,12 +56,58 @@ A finer LOD adds more octaves of detail; it never replaces coarser ones.
 
 - **Coastlines follow for free.** A coastline is where the function crosses sea level, at any LOD and any sea level.
   It needs no storage, and the coast seen from orbit is the coast walked along later.
-- **Conflict with today's code.** The current sub-vertex detail (`detailReliefKm` and the coastline noise) exists only
-  in the Natural view shader, as a view setting. It must become a shared, versioned function evaluated identically
-  by the shader and by CPU code from saved inputs. GPU/CPU agreement at metre scale falls under cross-platform
-  determinism, which CLAUDE.md lists as Open (§9, question 1).
 - **Generation versioning.** The function's version is saved with the world. Changing the function changes every
   unmodified region, so older versions must stay available, or saves must be marked incompatible.
+
+### 3.1 Implementation, step 1 (Experimental, 2026-12-11)
+
+Version 1 of the function is `base + detail`; the later terms (features, erosion, fabric) arrive with steps 2–4.
+
+- **`ElevationFunction`** (`Scripts/Surface/ElevationFunction.cs`, namespace `PlanetGen.Surface`): the CPU
+  definition. Built from a `GeologySampler` and the world's `TerrainSettings`.
+  - **Base:** per-vertex `TMath.ElevationKm` (the formula and parameters the Surface view uses), interpolated with
+    the gnomonic barycentric weights of the containing triangle. Those are also what the rasteriser uses on the flat
+    triangle the view draws, so base agrees with the shader by construction. Weights are recomputed in double from
+    the located triangle.
+  - **Detail:** `detailReliefKm` × additive fbm of the interpolated, normalised material coordinate × radius /
+    `detailWavelengthKm`.
+  - `ElevationKm(direction, octaves)`, `OctavesFor(resolutionKm)`; at most 28 octaves (finest wavelength ~1 cm).
+- **Additive octaves.** Before, the fbm was divided by the total amplitude of the octaves drawn, so adding octaves
+  rescaled the coarse ones and moved coastlines. The relief now uses `FbmAdditive`, normalised by the amplitude of
+  infinitely many octaves (2). A coarse LOD is now exactly the fine one truncated. Shader: `SD_FbmAdditive`. The
+  view's relief amplitude changed by under 1% (7 octaves: 1.984 → 2). The albedo texture and crack noise keep `Fbm`;
+  they are cosmetic.
+- **Double-precision lattice.** `SurfaceDetail.Value(double3)` and `FbmAdditive(double3)`: the cell index is exact
+  to ~2e9 lattice units, the fraction to float precision at any depth. Same values as the float path wherever float
+  still resolves the position.
+- **Saved: `terrain.json`** (`TerrainSettings`: `version`, `detailReliefKm`, `detailWavelengthKm`), written on
+  Proceed and listed in the manifest. The version fixes the noise salt (deriving it from the world seed is still
+  Open). The two settings moved from the view-only "Sub-vertex detail" group to a saved "Terrain detail" group.
+  `detailOctaves` stays a view setting: the terrain has every octave, and the view chooses how many to draw.
+- **Fixed for a final planet.** On Proceed and Load, `PlanetEnvironment.LockTerrain` fixes the settings; the view
+  and `PlanetEnvironment.Terrain` use the saved values until the planet leaves the final state. Edits to the fields
+  then apply to the next planet (an inspector note says so). A save from before `terrain.json` loads with the
+  current fields and a warning.
+- **Agreement test:** menu *Discount Eden → Surface → Elevation Agreement Test*
+  (`Editor/ElevationAgreementTest.cs`, with `Shaders/Surface/ElevationAgreement.compute`, which runs the shader's
+  own `SD_FbmAdditive`). It logs GPU vs CPU, float vs double, view vs ground, and land/water agreement.
+
+**Verified** (2026-12-11; saved test world, seed 52341 at 450 Myr, 23,717 vertices; Earth radius; relief 0.6 km,
+wavelength 1500 km; 100,000 random points):
+- Compiles with no errors or warnings.
+- **GPU vs CPU (double):** max 0.74 mm at the view's 7 octaves; under 1 mm at every octave count up to 24.
+- **Land/water at 7 octaves:** 0 of 100,000 points differ between GPU and CPU (321 within 50 m of sea level).
+- **View vs ground:** the 7-octave view and the 28-octave ground evaluation differ by at most 3.9 m (bound 4.7 m).
+  Finer octaves only add detail.
+- **Float vs double, one octave on its own** (value range ±1): 8e-5 at octave 7, 0.03 at 16, 0.5 at 20 (2.9 m
+  wavelength), 1.6 at 22. Float can't resolve the lattice below ~10 m. In the relief term this doesn't show, because
+  each octave has half the amplitude of the last (octave 20 is worth ~0.6 mm). It will matter for later terms whose
+  amplitude doesn't fall as fast (ground-level roughness), which must use the double path.
+- **Save, load and lock:** `terrain.json` written and listed; with the field set to 2 km while final, the function
+  kept 0.6 km; after Clear it used the field.
+- **Cost:** `ElevationKm` at 28 octaves, 20.5 µs per point (managed, single thread, not Burst).
+- **Not verified:** the inspector note (the window capture failed), and a before/after render of the Natural view
+  for the under-1% relief change.
 
 ## 4. Outputs
 
@@ -252,7 +298,9 @@ cost measured at 20k vertices and at the largest supported mesh.
 
 ## 9. Open questions
 
-1. **CPU/GPU agreement of the elevation function.** What tolerance is acceptable? To be settled by testing (user, 2026-12-11). A coastline that differs by a few
+1. **CPU/GPU agreement of the elevation function.** What tolerance is acceptable? To be settled by testing (user,
+   2026-12-11). First measurement (§3.1): under 1 mm, with no land/water disagreements in 100,000 points, for the
+   version 1 function. A coastline that differs by a few
    metres between the orbital view and ground level may be invisible; one that differs by a kilometre isn't. This
    ties into the project-wide cross-platform determinism question.
 2. **Store or recompute the pass's results?** Recommended: **store**. Unlike Surface colours (recomputed on load,

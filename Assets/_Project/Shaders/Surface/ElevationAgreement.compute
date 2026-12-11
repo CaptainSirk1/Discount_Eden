@@ -1,0 +1,17 @@
+// Evaluates the shader's relief noise (SD_FbmAdditive, no footprint fade) at given material coordinates, for the
+// Elevation Agreement Test (Scripts/Surface/Editor/ElevationAgreementTest.cs): GPU float vs the CPU ElevationFunction.
+#pragma kernel Eval
+#include "SurfaceDetail.hlsl"
+
+StructuredBuffer<float3> _Points;    // unit material coordinates
+RWStructuredBuffer<float> _Out;      // fbm value (multiply by the relief amplitude for km)
+float _Freq;
+int _Octaves;
+int _Count;
+
+[numthreads(64, 1, 1)]
+void Eval(uint3 id : SV_DispatchThreadID)
+{
+    if ((int)id.x >= _Count) return;
+    _Out[id.x] = SD_FbmAdditive(_Points[id.x] * _Freq, _Octaves, 0u, 0.0);
+}

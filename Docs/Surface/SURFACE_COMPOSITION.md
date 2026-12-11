@@ -596,7 +596,8 @@ same definition in HLSL), `SurfaceNatural.shader`.
     footprint. This also suppresses streaks on triangles whose vertices have very different material coordinates
     (rifts, sutures): there the footprint is large and the detail fades to smooth.
   - Seed: a fixed salt. Deriving it from the world seed is **Open** (CLAUDE.md).
-- **Per-pixel coastline:** elevation = interpolated vertex elevation (TEXCOORD2.w) + `detailReliefKm` × fbm. Water
+- **Per-pixel coastline:** elevation = interpolated vertex elevation (TEXCOORD2.w) + `detailReliefKm` × fbm (since
+  2026-12-11 the additive fbm of the shared elevation function, `Docs/World/FINAL_DETAIL_PASS.md` §3.1). Water
   wherever this is below the sea level, antialiased over one pixel. So the coastline cuts across triangles with
   fractal detail down to the finest octave (default largest wavelength 1500 km, 7 octaves → ~23 km). Water colour
   (deep colour, sky reflection, absorption, sea ice) moved from the colour job to shader uniforms; the floor seen
@@ -641,7 +642,8 @@ same definition in HLSL), `SurfaceNatural.shader`.
   (1 − metamorphic grade)`, k = 0.3 / `crackPersistence`. So only crust that solidified from the magma surface
   carries it (crust formed later at rifts and ridges does not); it fades with weathering (a dry or frozen planet
   keeps it longer), sediment cover and metamorphism. Moves with the crust (material coordinate).
-- **Settings** (all view only): `detailReliefKm` (0.6), `detailWavelengthKm` (1500), `detailOctaves` (7),
+- **Settings** (view only, except `detailReliefKm` and `detailWavelengthKm`, which since 2026-12-11 are saved terrain
+  settings, FINAL_DETAIL_PASS.md §3.1): `detailReliefKm` (0.6), `detailWavelengthKm` (1500), `detailOctaves` (7),
   `detailAlbedo` (0.15), `magmaCrackCellKm` (300), `magmaDetail` (1), `crackPersistence` (1).
 - Verified (2026-12-08; seed 5234532, Early Earth, screenshots at 3 / 10 / 20 / 32 / 50 / 100 / 300 / 600 Myr):
   compiles with no errors or warnings; sequence as described above. Seam persistence (0–255) p10/p50/p90:

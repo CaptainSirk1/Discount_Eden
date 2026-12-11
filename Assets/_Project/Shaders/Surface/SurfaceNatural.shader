@@ -173,7 +173,8 @@ Shader "PlanetGen/SurfaceNatural"
                 float3 mc = normalize(i.detail.xyz);
                 float fw = max(length(ddx(mc)), length(ddy(mc)));
                 int oct = (int)_DetailOctaves;
-                float relief = SD_Fbm(mc * _DetailFreq, oct, 0u, fw * _DetailFreq);
+                // relief: the shared elevation function's detail term (ElevationFunction.DetailKm), additive octaves
+                float relief = SD_FbmAdditive(mc * _DetailFreq, oct, 0u, fw * _DetailFreq);
                 float hKm = i.detail.w + _DetailRelief * relief;
 
                 // ---- water per pixel (antialiased shoreline)

@@ -13,6 +13,13 @@ namespace PlanetGen.Surface
         public override void OnInspectorGUI()
         {
             var env = (PlanetEnvironment)target;
+            if (env.TerrainLocked)
+            {
+                var t = env.Terrain;
+                EditorGUILayout.HelpBox($"Terrain detail is fixed by the saved planet: relief {t.detailReliefKm:0.##} km, " +
+                                        $"wavelength {t.detailWavelengthKm:0} km (elevation function v{t.version}). Edits to " +
+                                        "Terrain detail apply to the next planet.", MessageType.Info);
+            }
             EditorGUILayout.LabelField("Settings", EditorStyles.boldLabel);
             FoldoutInspector.DrawGroupedProperties(serializedObject, "Environment");
 

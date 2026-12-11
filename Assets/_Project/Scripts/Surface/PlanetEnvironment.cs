@@ -20,7 +20,7 @@ namespace PlanetGen.Surface
     {
         // ---------------------------------------------------------------- settings
         // Inspector parent sections (FoldoutInspector; presentation only). "Saved" = exactly the fields a saved world
-        // keeps (EnvironmentSettings); nothing under "Display" is saved (view settings, plus the composition
+        // keeps (EnvironmentSettings in environment.json, Terrain detail in terrain.json); nothing under "Display" is saved (view settings, plus the composition
         // solver's iteration count).
         const string SavedGroup = "Planet settings (saved with the world)";
         const string DisplayGroup = "Display (not saved)";
@@ -93,6 +93,15 @@ namespace PlanetGen.Surface
                  "surface share. Secondary minerals emerge from the environment.")]
         public CrustComposition crust = CrustComposition.EarthLike;
 
+        [InspectorGroup("Terrain detail", Parent = SavedGroup)]
+        [Tooltip("Amplitude of the relief detail added between vertices, km (sd ≈ 0.3 × this). Shapes the coastline " +
+                 "across triangles and bump-maps the land. 0 = coastlines follow the mesh. Part of the terrain: saved " +
+                 "with the world (terrain.json) and fixed once the planet is final.")]
+        [Range(0f, 3f)] public float detailReliefKm = 0.6f;
+        [Tooltip("Largest wavelength of the relief detail, km. Each further octave halves it. Saved with the world and " +
+                 "fixed once the planet is final.")]
+        [Range(100f, 5000f)] public float detailWavelengthKm = 1500f;
+
         [InspectorGroup("Natural view", Parent = DisplayGroup)]
         [Tooltip("Draw the planet with the realism view instead of the tectonics debug colours. The flat map keeps the debug view.")]
         public bool showNaturalView = true;
@@ -142,12 +151,8 @@ namespace PlanetGen.Surface
         [Range(100f, 3000f)] public float mistPatchKm = 900f;
 
         [InspectorGroup("Sub-vertex detail", Parent = DisplayGroup)]
-        [Tooltip("View only: amplitude of the relief detail added between vertices, km (sd ≈ 0.3 × this). Shapes the " +
-                 "coastline across triangles and bump-maps the land. 0 = coastlines follow the mesh.")]
-        [Range(0f, 3f)] public float detailReliefKm = 0.6f;
-        [Tooltip("Largest wavelength of the detail, km. Each further octave halves it.")]
-        [Range(100f, 5000f)] public float detailWavelengthKm = 1500f;
-        [Tooltip("Number of detail octaves (finer ones fade out automatically when smaller than a pixel).")]
+        [Tooltip("View only: number of relief detail octaves drawn (finer ones fade out automatically when smaller than " +
+                 "a pixel). The terrain itself has every octave; this is how many the view shows. Octaves (finer ones fade out automatically when smaller than a pixel).")]
         [Range(1, 10)] public int detailOctaves = 7;
         [Tooltip("View only: strength of the reflectance texture on land (log-reflectance amplitude).")]
         [Range(0f, 0.5f)] public float detailAlbedo = 0.15f;
@@ -162,6 +167,32 @@ namespace PlanetGen.Surface
         [Range(0f, 5f)] public float crackPersistence = 1f;
 
         // ---------------------------------------------------------------- saved world settings
+        [System.NonSerialized] TerrainSettings _terrainLock;
+        [System.NonSerialized] bool _hasTerrainLock;
+
+        /// <summary>True while a final planet is shown whose saved terrain settings override the Terrain detail fields.</summary>
+        public bool TerrainLocked => _hasTerrainLock && _planet != null && _planet.IsFinalized;
+
+        /// <summary>The terrain settings in effect: the saved world's while a final planet is shown, otherwise the
+        /// Terrain detail fields (which a Proceed would save).</summary>
+        public TerrainSettings Terrain => TerrainLocked ? _terrainLock : new TerrainSettings
+        {
+            version = ElevationFunction.Version, detailReliefKm = detailReliefKm, detailWavelengthKm = detailWavelengthKm
+        };
+
+        /// <summary>The terrain settings as JSON, for a saved world's terrain.json.</summary>
+        public string ExportTerrainJson() => JsonUtility.ToJson(Terrain, true);
+
+        /// <summary>Fixes the terrain settings of the final planet now shown (from its terrain.json). Cleared in effect
+        /// when the planet leaves the final state; the Terrain detail fields are left as they are.</summary>
+        public void LockTerrain(TerrainSettings t)
+        {
+            if (t.version > ElevationFunction.Version)
+                throw new System.IO.InvalidDataException($"terrain settings version {t.version} is newer than this build");
+            _terrainLock = t; _hasTerrainLock = true;
+            if (_planet != null) _planet.MarkPreviewDirty();
+        }
+
         /// <summary>The physical environment settings as JSON (<see cref="EnvironmentSettings"/>), for a saved world's
         /// environment.json. View-only settings are not part of the world.</summary>
         public string ExportSettingsJson() => JsonUtility.ToJson(new EnvironmentSettings
@@ -728,9 +759,10 @@ namespace PlanetGen.Surface
             mat.SetVector(SeaIceId, new Vector4(SurfaceWater.SeaIce.x, SurfaceWater.SeaIce.y, SurfaceWater.SeaIce.z, 0f));
             var k = SurfaceWater.AbsorptionPerM;
             mat.SetVector(AbsorbId, new Vector4(k.x, k.y, k.z, 0f));
-            mat.SetFloat(DetailFreqId, _matPhysRadiusKm / Mathf.Max(detailWavelengthKm, 1f));
+            var terrain = Terrain;
+            mat.SetFloat(DetailFreqId, (float)ElevationFunction.Frequency(_matPhysRadiusKm, terrain.detailWavelengthKm));
             mat.SetFloat(DetailOctavesId, detailOctaves);
-            mat.SetFloat(DetailReliefId, detailReliefKm);
+            mat.SetFloat(DetailReliefId, terrain.detailReliefKm);
             mat.SetFloat(DetailAlbedoId, natural ? detailAlbedo : 0f);
             // km of elevation → world units of the exaggerated relief (same scaling as SurfaceNormalsJob)
             mat.SetFloat(BumpScaleId, _matPreviewRadius * reliefExaggeration / Mathf.Max(_matPhysRadiusKm, 1e-3f));
