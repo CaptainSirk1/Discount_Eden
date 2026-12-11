@@ -367,19 +367,33 @@ namespace PlanetGen.Surface
         NativeArray<float3> _normalAcc;   // vCap, scratch of the relief normals
         NativeArray<float4> _secondary;   // vCap: secondary minerals at the surface (iron oxides, clays, carbonates, sulfates)
         NativeArray<float4> _detail;      // vCap + 1: (material coordinate, elevation km), shader TEXCOORD2
-        // geography track for the cloud overlay (in memory, like the replay; not serialized)
-        [System.NonSerialized] readonly GeographyTrack _geography = new GeographyTrack();
+        // geography map, built on demand (GeographyMap.cs): scratch, and which simulation state the redraw buffers hold
         NativeArray<half4> _geoMap; NativeArray<float4> _geoAcc;   // GeographyMap.Texels
+        float _redrawTimeMyr = float.NaN; int _redrawVCap = -1;
+        /// <summary>Incremented on each redraw of the Natural view, for views that cache something built from it.</summary>
+        public int RedrawCount { get; private set; }
 
-        /// <summary>Geography maps over the run (CLOUDS.md §4.1). Recorded while the Natural view is shown.</summary>
-        public GeographyTrack Geography => _geography;
-        /// <summary>Incremented on each recorded map, for views that cache a texture of it.</summary>
-        public int GeographyVersion { get; private set; }
-        /// <summary>The geography maps around the displayed timeline frame, and the blend weight of the second.</summary>
-        public bool TryGetGeographyNow(out half4[] a, out half4[] b, out float w, out float timeMyr)
+        /// <summary>
+        /// Builds the geography map (GeographyMap.cs) of the current simulation state, ~1.5 ms at 25k vertices. It
+        /// reads the Natural view's surface buffers, so it needs a redraw of exactly the current state: false while the
+        /// Natural view is off or has not caught up (after a step without a redraw call <c>planet.MarkPreviewDirty()</c>
+        /// and try again after the next redraw), and while tectonic jobs are running.
+        /// </summary>
+        public bool TryBuildGeography(out half4[] map, out float timeMyr)
         {
-            timeMyr = _planet != null ? _planet.DisplayTimeMyr : 0f;
-            return _geography.Find(timeMyr, out a, out b, out w);
+            map = null; timeMyr = float.NaN;
+            if (_planet == null || !_tempK.IsCreated || !_planet.TryGetSurfaceView(out var view)) return false;
+            if (view.vCap != _redrawVCap || view.timeMyr != _redrawTimeMyr) return false;
+            if (!_geoMap.IsCreated) _geoMap = new NativeArray<half4>(GeographyMap.Texels, Allocator.Persistent);
+            if (!_geoAcc.IsCreated) _geoAcc = new NativeArray<float4>(GeographyMap.Texels, Allocator.Persistent);
+            new GeographyMapJob
+            {
+                vCap = view.vCap, alive = view.alive, pos = view.pos,
+                elev = _elev, waterDepth = _waterDepth, tempK = _tempK, sea = _sea, acc = _geoAcc, map = _geoMap
+            }.Schedule().Complete();
+            map = _geoMap.ToArray();
+            timeMyr = view.timeMyr;
+            return true;
         }
         // water state of the last redraw, for the shader (linear colours)
         float _matSeaLevel = -1e6f, _matPhysRadiusKm = 6371f, _matPreviewRadius = 1f; bool _matFrozen;
@@ -549,22 +563,9 @@ namespace PlanetGen.Surface
             {
                 vCap = n, alive = view.alive, matCoord = view.matCoord, elev = _elev, detail = _detail
             }.Schedule(n + 1, 512, ej);
-            // geography for the cloud overlay (CLOUDS.md §4.1): not while rewinding, which re-simulates states already recorded
-            bool recordGeo = !planet.IsRewinding;
-            var gj = default(JobHandle);
-            if (recordGeo)
-            {
-                if (!_geoMap.IsCreated) _geoMap = new NativeArray<half4>(GeographyMap.Texels, Allocator.Persistent);
-                if (!_geoAcc.IsCreated) _geoAcc = new NativeArray<float4>(GeographyMap.Texels, Allocator.Persistent);
-                gj = new GeographyMapJob
-                {
-                    vCap = n, alive = view.alive, pos = view.pos,
-                    elev = _elev, waterDepth = _waterDepth, tempK = _tempK, sea = _sea, acc = _geoAcc, map = _geoMap
-                }.Schedule(oj);
-            }
             // completed inside the handler: the tectonic buffers are only guaranteed stable until it returns
-            JobHandle.CombineDependencies(JobHandle.CombineDependencies(nj, ij, oj), dj, gj).Complete();
-            if (recordGeo) { _geography.Record(view.timeMyr, _geoMap); GeographyVersion++; }
+            JobHandle.CombineDependencies(JobHandle.CombineDependencies(nj, ij, oj), dj).Complete();
+            _redrawTimeMyr = view.timeMyr; _redrawVCap = view.vCap; RedrawCount++;
             _matFrozen = climate.frozen;
             _matDeep = SurfaceWater.DeepColour(S.atmA.w, S.atmB.y, S.crustB.z);
             _matSky = SurfaceWater.SkyColour(climate.pressureBar);

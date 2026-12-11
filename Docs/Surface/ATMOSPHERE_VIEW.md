@@ -131,4 +131,5 @@ planet radii.
   seams, and the overall effect just doesn't really serve the scene at this stage". It was replaced by this view.
   - The cloud component was removed from the scene. The cloud code was then deleted (the last version is in
     commit a029d8f).
-  - The geography track (`GeographyTrack.cs`, step 3) still records while the Natural view is shown.
+  - The geography track (step 3) no longer records over the run. The map is built on demand
+    (`PlanetEnvironment.TryBuildGeography`, `GeographyMap.cs`), see `CLOUDS.md` step 3.

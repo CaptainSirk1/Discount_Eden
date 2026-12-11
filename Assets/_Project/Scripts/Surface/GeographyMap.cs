@@ -1,4 +1,3 @@
-using System.Collections.Generic;
 using Unity.Burst;
 using Unity.Collections;
 using Unity.Jobs;
@@ -8,9 +7,10 @@ using UnityEngine;
 namespace PlanetGen.Surface
 {
     /// <summary>
-    /// Geography for the cloud overlay (Docs/Surface/CLOUDS.md §4.1, step 3; Experimental): a small equirectangular map
-    /// per moment of the run, so the clouds can follow land, sea and mountains also while the timeline replays (the
-    /// replayed mesh carries no elevation: the Natural view lights relief instead of displacing it).
+    /// Geography map of the simulation state (Experimental; first written for the cloud overlay, CLOUDS.md §4.1): a
+    /// small equirectangular map of land, sea, relief and temperature for later climate and weather systems. Built on
+    /// demand (<see cref="PlanetEnvironment.TryBuildGeography"/>), for example once when the player has chosen the
+    /// planet; nothing is recorded over the run (user decision 2026-12-10).
     ///
     /// Map: Width × Height texels, longitude atan2(z, x) from −π (column 0) to π, latitude asin(y) from −π/2 (row 0) to
     /// π/2, in the planet's own frame (the flat map's convention). Each texel (half4):
@@ -94,65 +94,6 @@ namespace PlanetGen.Surface
                     break;
                 }
             }
-        }
-    }
-
-    /// <summary>
-    /// Geography maps over the run, keyed by simulated time. A map is kept every <see cref="IntervalMyr"/> (geography
-    /// moves less than a texel in that time), plus the newest one as the head. Lookups blend the two maps around a
-    /// time. When the simulation goes back (rewind, restart), maps after it are dropped. In memory only, like the
-    /// replay; changing an environment setting later does not change the stored maps.
-    /// </summary>
-    public sealed class GeographyTrack
-    {
-        public const float IntervalMyr = 10f;
-        readonly List<float> _times = new List<float>();
-        readonly List<half4[]> _maps = new List<half4[]>();
-        bool _headIsTemporary;   // the last entry is the head (newer than the last kept map), overwritten by the next
-
-        public int Count => _times.Count;
-        public long Bytes => (long)_maps.Count * GeographyMap.Bytes;
-        public float NewestTimeMyr => _times.Count > 0 ? _times[_times.Count - 1] : float.NaN;
-
-        public void Clear() { _times.Clear(); _maps.Clear(); _headIsTemporary = false; }
-
-        /// <summary>Records the map of the newest simulated time (copied).</summary>
-        public void Record(float timeMyr, NativeArray<half4> map)
-        {
-            // the simulation went back: drop what is after it (a temporary head included); the last dropped array is reused
-            half4[] copy = null;
-            while (_times.Count > 0 && _times[_times.Count - 1] > timeMyr + 1e-4f) copy = RemoveLast();
-            if (_headIsTemporary) copy = RemoveLast();
-            if (_times.Count > 0 && Mathf.Abs(_times[_times.Count - 1] - timeMyr) <= 1e-4f) copy = RemoveLast();
-            // keep it if it is the first or IntervalMyr past the last kept map; otherwise it is a temporary head
-            bool keep = _times.Count == 0 || timeMyr - _times[_times.Count - 1] >= IntervalMyr - 1e-4f;
-            copy ??= new half4[GeographyMap.Texels];
-            map.CopyTo(copy);
-            _times.Add(timeMyr); _maps.Add(copy);
-            _headIsTemporary = !keep;
-        }
-
-        half4[] RemoveLast()
-        {
-            var m = _maps[_maps.Count - 1];
-            _times.RemoveAt(_times.Count - 1); _maps.RemoveAt(_maps.Count - 1);
-            _headIsTemporary = false;
-            return m;
-        }
-
-        /// <summary>The two maps around a time and the blend weight of the second (0 = first only). False when empty.</summary>
-        public bool Find(float timeMyr, out half4[] a, out half4[] b, out float w)
-        {
-            a = b = null; w = 0f;
-            int n = _times.Count;
-            if (n == 0) return false;
-            if (timeMyr <= _times[0]) { a = b = _maps[0]; return true; }
-            if (timeMyr >= _times[n - 1]) { a = b = _maps[n - 1]; return true; }
-            int lo = 0, hi = n - 1;
-            while (hi - lo > 1) { int m = (lo + hi) >> 1; if (_times[m] <= timeMyr) lo = m; else hi = m; }
-            a = _maps[lo]; b = _maps[hi];
-            w = (timeMyr - _times[lo]) / math.max(_times[hi] - _times[lo], 1e-6f);
-            return true;
         }
     }
 }

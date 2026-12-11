@@ -12,7 +12,7 @@ Questions listed as Open in section 6 stay open.
 **Cloud overlay dropped (user decisions 2026-12-10):** after seeing steps 4–5 in the scene, the user found seams and
 that "the overall effect just doesn't really serve the scene at this stage". For the tectonics phase it is replaced by
 ocean mist and an atmospheric tint (`ATMOSPHERE_VIEW.md`). Complex clouds wait until tectonics is finished. The planet
-parameters (section 2), the playback clock and the geography track (steps 1–3) stay in use.
+parameters (section 2) and the playback clock (steps 1–2) stay in use; the geography map (step 3) is now built on demand.
 - The cloud code (`PlanetClouds`, `CloudFields.compute`, `CloudShell.shader`) was removed after commit a029d8f,
   which has the last version. The user does not expect to revive it. The record of steps 4–5 below stays as a
   reference.
@@ -361,6 +361,24 @@ PlanetTectonicsMesh.DisplayTimeMyr ───────────────
      - The clock is in memory only: after a script reload it restarts from (time ÷ current rate).
    - Not checked by the user in the scene since the revision.
 3. ✅ **Geography track** (Experimental, 2026-12-10). `GeographyTrack.cs` in Surface.
+   - **Superseded (user decision 2026-12-10, after the clouds were dropped):** nothing records over the run any more.
+     Only the clouds needed past geography while the timeline replays. A later weather simulation needs only the
+     chosen planet, so the map is built once, on demand: `PlanetEnvironment.TryBuildGeography(out map, out timeMyr)`
+     (`GeographyMap.cs`; the `GeographyTrack` class, `Geography`, `GeographyVersion` and `TryGetGeographyNow` were
+     removed).
+     - It reuses the Natural view's surface buffers, so it needs a redraw of exactly the current simulation state
+       (same time and vertex capacity). It returns false otherwise, or while tectonic jobs run.
+     - In practice it works only while the simulation is paused, finished or stepped (tested at 1 and 729 Myr). While
+       a run animates, tectonic jobs are in flight between frames, and it returns false every frame. That suits a
+       build once the planet is chosen.
+     - At 729 Myr: the area-weighted share of sea texels was 0.79, against an ocean area of 0.75 from the sea-level
+       solve (coastal texels count as sea if any of their vertices are wet); deepest texel 4.7 km.
+     - Measured: 3.4 ms at 25k vertices on the first call, including allocation (~1.5 ms after).
+     - Saves ~1.5 ms per redraw and ~26 MB per 4 Gyr run.
+     - Past geography, if it is ever needed again, can be rebuilt by rewinding to checkpoints.
+     - Inspector: foldout "Geography map" previews the current simulation state's map, rebuilt after each redraw only
+       while the foldout is open (so not while a run animates).
+     The record below describes the original track.
    - `GeographyMapJob` (Burst): 128×64 equirectangular map in the planet's own frame (lon = atan2(z, x), lat = asin y,
      the flat map's convention). Texel = half4 (elevation above sea level km, or raw elevation with no ocean; water
      depth km; surface temperature K; 1 = had vertices, 0 = filled). Live vertices are averaged per texel; empty

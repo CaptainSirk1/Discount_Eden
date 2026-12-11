@@ -73,37 +73,42 @@ namespace PlanetGen.Surface
             DrawGeography(env);
         }
 
-        // ---------------------------------------------------------------- geography track (CLOUDS.md step 3)
+        // ---------------------------------------------------------------- geography map, built on demand (GeographyMap.cs)
         static bool s_geoFold;
         static int s_geoMode;   // 0 relief, 1 temperature
         Texture2D _geoTex;
-        float _geoTexTime = float.NaN; int _geoTexVersion = -1, _geoTexMode = -1;
+        Unity.Mathematics.half4[] _geoMapCache; float _geoTime = float.NaN; int _geoRedraw = -1, _geoTexMode = -1;
 
         void DrawGeography(PlanetEnvironment env)
         {
-            s_geoFold = EditorGUILayout.Foldout(s_geoFold, "Geography track (cloud overlay)", true);
+            s_geoFold = EditorGUILayout.Foldout(s_geoFold, "Geography map", true);
             if (!s_geoFold) return;
-            var g = env.Geography;
-            using (new EditorGUI.DisabledScope(true))
-                EditorGUILayout.LabelField("Maps", g.Count == 0 ? "none (recorded while the Natural view is shown)"
-                    : $"{g.Count}, newest {g.NewestTimeMyr:F0} Myr, {g.Bytes / (1024f * 1024f):F2} MB");
             s_geoMode = GUILayout.Toolbar(s_geoMode, new[] { "Relief", "Temperature" });
-            if (!env.TryGetGeographyNow(out var a, out var b, out float w, out float t)) return;
+            // rebuilt only after a redraw of the Natural view (~1.5 ms), and only while this foldout is open
+            if (env.RedrawCount != _geoRedraw && env.TryBuildGeography(out var map, out float t))
+            {
+                _geoMapCache = map; _geoTime = t; _geoRedraw = env.RedrawCount; _geoTexMode = -1;
+            }
+            if (_geoMapCache == null)
+            {
+                EditorGUILayout.HelpBox("Needs the Natural view of the current simulation state.", MessageType.None);
+                return;
+            }
             if (_geoTex == null)
                 _geoTex = new Texture2D(GeographyMap.Width, GeographyMap.Height, TextureFormat.RGBA32, false)
                 { filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp, hideFlags = HideFlags.HideAndDontSave };
-            if (t != _geoTexTime || env.GeographyVersion != _geoTexVersion || s_geoMode != _geoTexMode)
+            if (s_geoMode != _geoTexMode)
             {
                 var px = new Color32[GeographyMap.Texels];
                 for (int i = 0; i < px.Length; i++)
                 {
-                    Unity.Mathematics.float4 s = Unity.Mathematics.math.lerp((Unity.Mathematics.float4)a[i], (Unity.Mathematics.float4)b[i], w);
+                    Unity.Mathematics.float4 s = (Unity.Mathematics.float4)_geoMapCache[i];
                     px[i] = s_geoMode == 0 ? Relief(s) : Temperature(s.z);
                 }
                 _geoTex.SetPixels32(px); _geoTex.Apply(false);
-                _geoTexTime = t; _geoTexVersion = env.GeographyVersion; _geoTexMode = s_geoMode;
+                _geoTexMode = s_geoMode;
             }
-            EditorGUILayout.LabelField($"At {t:F0} Myr" + (w > 0f && w < 1f ? $" (blend {w:F2})" : ""), EditorStyles.miniLabel);
+            EditorGUILayout.LabelField($"Simulation state at {_geoTime:F0} Myr ({GeographyMap.Bytes / 1024} KB)", EditorStyles.miniLabel);
             var r = GUILayoutUtility.GetAspectRect(2f);
             EditorGUI.DrawPreviewTexture(r, _geoTex);
         }
