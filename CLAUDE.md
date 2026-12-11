@@ -99,7 +99,7 @@ Always:
   - `Scripts/Tectonics/`: assembly `DiscountEden.Tectonics` (runtime) and `Scripts/Tectonics/Editor/` → `DiscountEden.Tectonics.Editor`. Code namespaces are `PlanetGen.Tectonics` / `PlanetGen.Tectonics.MeshSim`, which don't match the assembly names (naming convention **Open**).
   - `PlanetTectonicsMesh.cs`: the MonoBehaviour entry point. Simulation steps are Burst jobs in `Mesh*Job(s).cs` and `MeshStep.cs`. Shared data types are in `TectonicTypes.cs`.
   - `Scripts/Surface/`: assembly `DiscountEden.Surface` (namespace `PlanetGen.Surface`): planetary composition and environment settings (`PlanetEnvironment`) and the realism ("Natural") view. It only reads tectonics, through `PlanetTectonicsMesh.PreviewUploaded` / `TryGetSurfaceView` (see `Docs/Surface/SURFACE_COMPOSITION.md`).
-  - `Shaders/Tectonics/`: preview and wireframe shaders. `Shaders/Surface/`: the Natural view shader and the atmosphere shell (`Docs/Surface/ATMOSPHERE_VIEW.md`); the paused cloud shaders (`Docs/Surface/CLOUDS.md`).
+  - `Shaders/Tectonics/`: preview and wireframe shaders. `Shaders/Surface/`: the Natural view shader and the atmosphere shell (`Docs/Surface/ATMOSPHERE_VIEW.md`).
   - `Scenes/TectonicsSandbox.unity`: the working scene (a `Planet` object, camera, light).
   - `Settings/`: URP assets.
 - **`Archive/`** (repo root, outside `Assets/`, not compiled): `Gen_Test_1`, an earlier prototype. Use it for reference only and don't modify or revive it unless asked.
@@ -144,7 +144,7 @@ All are on `PlanetTectonicsMesh` and its custom inspector (`PlanetTectonicsMeshE
 - `Docs/Tectonics/TECTONICS.md`: **active** tectonics design notes: Phase 1 plan, evaluation harness and metric definitions, determinism, baselines, open questions.
 - `Docs/Tectonics/GEOLOGICAL_OUTPUT.md`: **draft** geological output contract (fields, units, versioning, reproducibility). Open until approved.
 - `Docs/Surface/SURFACE_COMPOSITION.md`: **draft** proposal for planetary composition, environment settings and the realism ("Natural") view. Open until approved.
-- `Docs/Surface/CLOUDS.md`: **draft** proposal for user-facing planet parameters (gravity, rotation, tilt, atmospheric decay; derived core and magnetic field) and the timeline-tied cloud overlay (approved; the cloud overlay is paused, see the next entry).
+- `Docs/Surface/CLOUDS.md`: **draft** proposal for user-facing planet parameters (gravity, rotation, tilt, atmospheric decay; derived core and magnetic field) and the timeline-tied cloud overlay (approved; the cloud overlay was dropped, see the next entry).
 - `Docs/Surface/ATMOSPHERE_VIEW.md`: **draft** ocean mist and atmospheric tint, the view used during the tectonics phase.
 
 ## Development Practices

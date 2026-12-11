@@ -9,11 +9,17 @@ marks a recommendation for an item still Open.
 
 Questions listed as Open in section 6 stay open.
 
-**Cloud overlay paused (user decision 2026-12-10):** after seeing steps 4–5 in the scene, the user found seams and
+**Cloud overlay dropped (user decisions 2026-12-10):** after seeing steps 4–5 in the scene, the user found seams and
 that "the overall effect just doesn't really serve the scene at this stage". For the tectonics phase it is replaced by
 ocean mist and an atmospheric tint (`ATMOSPHERE_VIEW.md`). Complex clouds wait until tectonics is finished. The planet
-parameters (section 2), the playback clock and the geography track (steps 1–3) stay in use. The record of steps 4–5
-below is kept for when cloud work resumes.
+parameters (section 2), the playback clock and the geography track (steps 1–3) stay in use.
+- The cloud code (`PlanetClouds`, `CloudFields.compute`, `CloudShell.shader`) was removed after commit a029d8f,
+  which has the last version. The user does not expect to revive it. The record of steps 4–5 below stays as a
+  reference.
+- **Open** (the user's direction, for after tectonics): a more sophisticated climate/weather simulation run in the
+  background once the player has chosen the final planet. Possibly with procedurally generated weather phenomena
+  saved and replayed. Unsolved: making replayed weather seamless, and adapting it as terraforming changes the
+  climate. Shortcuts are still to be worked out.
 
 Related: `SURFACE_COMPOSITION.md` (the Surface assembly, `PlanetEnvironment`, the climate stand-in and the Natural
 view, which this builds on). The cloud overlay comes **before** the later moisture/erosion pass, as a visual aid for

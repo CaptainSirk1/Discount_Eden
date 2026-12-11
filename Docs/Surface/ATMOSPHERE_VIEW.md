@@ -129,5 +129,6 @@ planet radii.
 - 2026-12-10: the cloud overlay of `CLOUDS.md` was built through step 5: geography track, GPU circulation and
   moisture fields, and a flow-map cloud shell with storms and a steam deck. The user's verdict: "there's some awkward
   seams, and the overall effect just doesn't really serve the scene at this stage". It was replaced by this view.
-  - The cloud component was removed from the scene.
+  - The cloud component was removed from the scene. The cloud code was then deleted (the last version is in
+    commit a029d8f).
   - The geography track (`GeographyTrack.cs`, step 3) still records while the Natural view is shown.
