@@ -211,6 +211,9 @@ namespace PlanetGen.Tectonics.MeshSim
         /// <summary>Metamorphic grade: peak orogeny index the material has experienced (never decays; diluted by new
         /// material, volume-weighted on merges).</summary>
         public NativeArray<float> metaGrade, metaTmp;
+        /// <summary>Myr since the column last had active orogeny; <see cref="OrogenyRecord.Never"/> if never. Passive
+        /// (<see cref="OrogenyRecord"/>).</summary>
+        public NativeArray<float> orogAge;
         // vertex attributes
         public NativeArray<float3> pos, posTmp, vel, velNext, velTmp, spreadVel, driven, slab, compAxis, faultDir;
         public NativeArray<float> age, density, stiffness, orogeny, extension, arc, shear, hotspot, faultActivity;
@@ -290,6 +293,7 @@ namespace PlanetGen.Tectonics.MeshSim
             erosionLimit = Alloc<float>(vCap);
             matCoord = Alloc<float3>(vCap); prov = Alloc<float4>(vCap); provTmp = Alloc<float4>(vCap);
             metaGrade = Alloc<float>(vCap); metaTmp = Alloc<float>(vCap);
+            orogAge = Alloc<float>(vCap);
 
             pos = Alloc<float3>(vCap); posTmp = Alloc<float3>(vCap); vel = Alloc<float3>(vCap);
             velNext = Alloc<float3>(vCap); velTmp = Alloc<float3>(vCap); spreadVel = Alloc<float3>(vCap);

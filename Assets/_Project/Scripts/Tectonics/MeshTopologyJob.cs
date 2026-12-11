@@ -48,7 +48,7 @@ namespace PlanetGen.Tectonics.MeshSim
         // passive material history (never read by the mechanics)
         public NativeArray<float3> matCoord;
         public NativeArray<float4> prov;
-        public NativeArray<float> metaGrade;
+        public NativeArray<float> metaGrade, orogAge;
         // strength-solve solution, carried like vel so a warm start from it stays valid after edits (never read here)
         public NativeArray<float3> sx;
 
@@ -490,6 +490,7 @@ namespace PlanetGen.Tectonics.MeshSim
                 ledger[MeshLedger.RiftCrust] += vm;
                 felsic[m] = 0f;   // new mantle-derived crust is not differentiated
                 prov[m] = new float4(1f, 0f, 0f, 0f); metaGrade[m] = 0f;   // passive: fresh primary crust
+                orogAge[m] = OrogenyRecord.Never;
                 _rifts++;
             }
             else
@@ -516,6 +517,8 @@ namespace PlanetGen.Tectonics.MeshSim
                                       : math.lerp(prov[b], prov[d], u);
                 metaGrade[m] = vm > 1e-20f ? (metaGrade[a] * g.x + metaGrade[b] * g.y + metaGrade[d] * g.z + metaGrade[e] * g.w) * inv
                                            : math.lerp(metaGrade[b], metaGrade[d], u);
+                orogAge[m] = vm > 1e-20f ? OrogenyRecord.Blend4(new float4(orogAge[a], orogAge[b], orogAge[d], orogAge[e]), g)
+                                         : OrogenyRecord.Blend(orogAge[b], orogAge[d], u);
             }
             volume[m] = vm;
             RefreshArea(m); RefreshArea(a); RefreshArea(b); RefreshArea(d); RefreshArea(e);
@@ -675,7 +678,7 @@ namespace PlanetGen.Tectonics.MeshSim
             float tg = thickness[gone], dg = density[gone], cfg = cfrac[gone];
             float ag = age[gone], Dg = damage[gone], og = orogeny[gone], eg = extension[gone], arg = arc[gone], sg = shear[gone], hg = hotspot[gone];
             float faG = faultActivity[gone]; byte ftG = faultType[gone];
-            float4 pG = prov[gone]; float mG = metaGrade[gone];   // passive history
+            float4 pG = prov[gone]; float mG = metaGrade[gone], oaG = orogAge[gone];   // passive history
             float3 velG = vel[gone];
             bool merge = !slabCollapse;
             if (merge)
@@ -709,7 +712,7 @@ namespace PlanetGen.Tectonics.MeshSim
             {
                 // degenerate ring: hand everything to the survivor (or consume it for a slab)
                 if (slabCollapse && M.subductionSink) consumed = vg;
-                else Receive(surv, vg, fg, ag, Dg, og, eg, arg, sg, hg, faG, ftG, pG, mG);
+                else Receive(surv, vg, fg, ag, Dg, og, eg, arg, sg, hg, faG, ftG, pG, mG, oaG);
             }
             else
             {
@@ -717,7 +720,7 @@ namespace PlanetGen.Tectonics.MeshSim
                 {
                     float g = gain[k];
                     if (g <= 0f) continue;
-                    Receive(S[k], vg * g / total, fg, ag, Dg, og, eg, arg, sg, hg, faG, ftG, pG, mG);
+                    Receive(S[k], vg * g / total, fg, ag, Dg, og, eg, arg, sg, hg, faG, ftG, pG, mG, oaG);
                 }
                 consumed = vg * (1f - recv / total);
             }
@@ -741,7 +744,7 @@ namespace PlanetGen.Tectonics.MeshSim
 
         /// <summary>Mixes received volume (and the attributes it carries) into v, weighted by volume.</summary>
         void Receive(int v, float dv, float fg, float ag, float Dg, float og, float eg, float arg, float sg, float hg, float faG, byte ftG,
-                     float4 pG, float mG)
+                     float4 pG, float mG, float oaG)
         {
             if (dv <= 0f) return;
             float vv = volume[v];
@@ -756,6 +759,7 @@ namespace PlanetGen.Tectonics.MeshSim
             shear[v] = math.lerp(shear[v], sg, w);
             hotspot[v] = math.lerp(hotspot[v], hg, w);
             prov[v] = math.lerp(prov[v], pG, w); metaGrade[v] = math.lerp(metaGrade[v], mG, w);   // passive; matCoord stays the receiver's
+            orogAge[v] = OrogenyRecord.Blend(orogAge[v], oaG, w);
             if (faG * w > faultActivity[v]) { faultActivity[v] = faG; faultType[v] = ftG; }
         }
 

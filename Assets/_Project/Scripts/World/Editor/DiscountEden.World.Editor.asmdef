@@ -1,0 +1,22 @@
+{
+    "name": "DiscountEden.World.Editor",
+    "rootNamespace": "PlanetGen.World",
+    "references": [
+        "DiscountEden.World",
+        "DiscountEden.Tectonics",
+        "DiscountEden.Tectonics.Editor",
+        "DiscountEden.Surface",
+        "Unity.Mathematics"
+    ],
+    "includePlatforms": [
+        "Editor"
+    ],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [],
+    "versionDefines": [],
+    "noEngineReferences": false
+}

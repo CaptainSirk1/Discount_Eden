@@ -180,6 +180,55 @@ namespace PlanetGen.Tectonics
         public Vector3 materialCoord; // unit vector fixed to the crust; index procedural detail with it
         public Vector4 provenance;    // column fractions: x primary, y arc magmatic, z sedimentary/accreted, w plume (reserved, 0)
         public float metamorphicGrade;// peak orogeny index experienced (never decays)
+        public float lastOrogenyMyr;  // simulation time of the last active orogeny; -1 = never (OrogenyRecord)
+    }
+
+    /// <summary>
+    /// The last-orogeny record (Docs/Tectonics/GEOLOGICAL_OUTPUT.md §3.2, contract v1; Experimental). Passive: the
+    /// mechanics never read it, so it doesn't change the trajectory. The state keeps an age per vertex (Myr since the
+    /// column last had active mountain building), which follows the crust like any vertex attribute; export converts it
+    /// to a time. It is a record of the column, not of its material: erosion, deposition and magma don't change it.
+    /// </summary>
+    public static class OrogenyRecord
+    {
+        /// <summary>Age meaning "never in active orogeny" (seeded crust, rift and ridge crust).</summary>
+        public const float Never = 1e9f;
+
+        /// <summary>Active orogeny: the recorded orogeny rate (index / Myr) at or above this. The recorded rate is the
+        /// orogeny gain with overriding-plate thickening weighted by how continental the crust is, so intra-oceanic
+        /// arcs don't count (MeshMaterialJob). Chosen on seed 52341, ~23k vertices: 1e-4 keeps the main belts and drops
+        /// the faint compression of subduction margins. Tunable without changing the trajectory.</summary>
+        public const float ActiveRate = 1e-4f;
+
+        public static bool Has(float age) => age < 0.5f * Never;
+
+        /// <summary>The next age after a step: 0 if active, otherwise older by dt ("never" stays never).</summary>
+        public static float Advance(float age, float orogenyRate, float dt)
+            => orogenyRate >= ActiveRate ? 0f : (Has(age) ? age + dt : Never);
+
+        /// <summary>Blends two ages, w = weight of b. Two records are interpolated; with one record, the one carrying
+        /// most of the weight decides (a record is never spread onto crust that is mostly without one).</summary>
+        public static float Blend(float a, float b, float w)
+        {
+            bool ha = Has(a), hb = Has(b);
+            if (ha && hb) return math.lerp(a, b, w);
+            if (ha) return w < 0.5f ? a : Never;
+            if (hb) return w >= 0.5f ? b : Never;
+            return Never;
+        }
+
+        /// <summary>Weighted blend of four ages (weights g): the mean of the recorded ones if they carry at least
+        /// half the weight, otherwise never.</summary>
+        public static float Blend4(float4 ages, float4 g)
+        {
+            float4 has = math.select(float4.zero, new float4(1f), ages < 0.5f * Never);
+            float wHas = math.csum(g * has), wAll = math.csum(g);
+            if (wAll <= 0f || wHas < 0.5f * wAll) return Never;
+            return math.csum(ages * g * has) / wHas;
+        }
+
+        /// <summary>Contract value: simulation time of the last active orogeny (Myr), or -1 if never.</summary>
+        public static float LastOrogenyMyr(float age, float timeMyr) => Has(age) ? math.max(timeMyr - age, 0f) : -1f;
     }
 
     [Serializable]

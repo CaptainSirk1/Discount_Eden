@@ -43,7 +43,8 @@ Status labels follow CLAUDE.md: **Confirmed**, **Decided**, **Experimental**, **
 - ⬜ Agree numeric targets (continental coverage, size distribution, fragment counts, felsic content)
 - ⬜ Tune across seeds and checkpoints; confirm at 20k
 - ⬜ Erosion sub-stepping (cap binds above ~20k)
-- ⬜ **Larger default continents / supercontinent breakup** (user observation, 2026-11-25): a supercontinent heated
+- ⏸️ **Larger default continents / supercontinent breakup** (user observation, 2026-11-25; **deferred, user
+  2026-12-11**, see the last bullet): a supercontinent heated
   from below sheds many small chunks from its edges instead of splitting through the middle. Good for archipelago
   worlds, wrong for Earth-like ones. Likely cause: crust strength depends only on the crust's own thermal age and
   type (`MeshLimits.ThermalStrength` / `Stiffness`). Heat beneath doesn't weaken it, and `hotspot` is only displayed.
@@ -61,6 +62,12 @@ Status labels follow CLAUDE.md: **Confirmed**, **Decided**, **Experimental**, **
     At 20k a suture is 1–2 vertices wide (~170 km at Earth radius). The field is also a candidate for the geological
     export (old mountain belts, fault zones).
   - (b) plume-head damage nucleation stays a fallback.
+  - **User assessment (2026-12-11): largely resolved, deferred.** The convection lifecycle (step 1), together with
+    fixing a bug introduced when the planet radius was changed, gave significantly bigger continents in general. The
+    problem was smaller than it first looked, and the current simulation looks good. No breakup mechanism is planned.
+    (c) would be added only if its field proved useful for generating more realistic terrain at higher LODs. For
+    now `metamorphicGrade` (peak orogeny, never decays) and `lastOrogenyMyr` (contract v1) already mark old mountain
+    belts and their age.
   Re-check after step 1, since the lifecycle changes where heat accumulates. Metrics: fragment count rises while the
   largest region's share barely falls.
 - ⬜ **Late-run continents "harden"** (user observation, 2026-11-28): the scene seed (64352, 20k) looks right at
@@ -115,12 +122,22 @@ Status labels follow CLAUDE.md: **Confirmed**, **Decided**, **Experimental**, **
 - ⬜ Calibrate each control so it moves its metric in one direction across seeds
 
 **Step 4: Geological output contract and historical selection**
-- ⬜ Implement the contract
+- 🔶 Implement the contract (2026-12-11): snapshot, file and loading done; the sampler is not
 - ✅ Timeline (2026-12-08/09, Experimental): a compressed visual replay of every step, full-state checkpoints every
   50 Myr, and a per-step settings log. Rewinding to any shown frame re-simulates from the nearest checkpoint and is
   bit-exact, also across live-tuning changes. See "Timeline: visual replay and checkpoints".
 - ⬜ Save the chosen planet's state outright. **Decided (user, 2026-12-09):** only when the player chooses to save,
-  never automatically. The format is **Open** and needs approval (persistent world format).
+  never automatically.
+- ⬜ **"Proceed with this Planet"** (Decided, user 2026-12-11): a prominent button that asks the user to confirm.
+  It is one-way: tectonics ends and never resumes from a saved world. It then:
+  1. runs a final detailing pass that fully establishes what the planet looks like;
+  2. saves the parts of the finalised world state that later systems need, with the geological snapshot as the
+     authoritative geology (`GEOLOGICAL_OUTPUT.md` §5.3). The save holds no checkpoint or timeline.
+  Exploring alternatives before proceeding stays with the timeline's rewind. **Open:** what the detailing pass
+  contains.
+  - ✅ **Implemented 2026-12-11 (Experimental):** the button, the save (layout approved) and loading, with the
+    detailing pass as an empty step. Afterwards the planet shows the final planet as read back from disk, in the
+    Natural view. See `GEOLOGICAL_OUTPUT.md` §5.3 for the layout, the code and the verification.
 - 🔶 **Fast playback and timestamp selection** (user priority, 2026-11-27):
   - ✅ The strength solve is faster, with identical results: steps ~158 → 100–118 ms at 24k.
   - ✅ With `runAhead`, Animate simulates at full speed while the view plays the replay.
@@ -835,9 +852,9 @@ Natural-view render mesh had 40,505 vertices and 17 channels. The run was 100 My
 **Limitations and Open items**
 - In memory only. A domain reload discards the replay and the checkpoints, like the simulation itself.
 - Not a save format. **Decided (user, 2026-12-09):** world states are saved permanently only when the player
-  chooses to save, never automatically. The format itself is **Open**: whether it builds on checkpoints, and how it
-  relates to the geological output contract (`GEOLOGICAL_OUTPUT.md`). It needs approval before implementation, as
-  a persistent world format.
+  chooses to save, never automatically. **Decided (user, 2026-12-11):** the save does not build on checkpoints, and
+  tectonics never resumes from it. The geological snapshot is authoritative (`GEOLOGICAL_OUTPUT.md` §5.3). The file
+  layout is still **Open** and needs approval before implementation, as a persistent world format.
 - Recording follows whatever view is drawn. Switching views mid-run changes what later frames show (the layout
   changes, which forces a key frame).
 - Long runs, estimated from the measured sizes: at the default budgets, a 4000 Myr run (~4,500 steps) at this size

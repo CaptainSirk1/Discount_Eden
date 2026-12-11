@@ -271,4 +271,27 @@ namespace PlanetGen.Surface
             }
         }
     }
+    /// <summary>
+    /// The physical environment settings of a saved world (environment.json), owned by the Surface system. View-only
+    /// settings (exposure, exaggeration, mist strength and so on) are not part of it. Units as on
+    /// <see cref="PlanetEnvironment"/>.
+    /// </summary>
+    [Serializable]
+    public struct EnvironmentSettings
+    {
+        public const int CurrentVersion = 1;
+        public int version;
+        public float surfaceGravity, dayLengthHours, axialTiltDeg, atmosphereLossPercentPerGyr;
+        public float waterInventoryEarthOceans;
+        public AtmospherePreset atmospherePreset;
+        public float surfacePressureBar;
+        public AtmosphereComposition atmosphere;
+        public float starFlux, planetAlbedo;
+        public float initialSurfaceTemperatureC;
+        public bool overrideEquilibrium;
+        public float equilibriumSurfaceTemperatureC, surfaceCoolingTimescaleMyr, basinCoolingFactor;
+        public bool carbonCycle;
+        public float outgassingRelative, weatheringTimescaleMyr;
+        public CrustComposition crust;
+    }
 }

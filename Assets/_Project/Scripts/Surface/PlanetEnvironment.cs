@@ -155,6 +155,40 @@ namespace PlanetGen.Surface
                  "and metamorphism. 1: mostly gone by ~600–700 Myr on Early Earth. 0 = no seams.")]
         [Range(0f, 5f)] public float crackPersistence = 1f;
 
+        // ---------------------------------------------------------------- saved world settings
+        /// <summary>The physical environment settings as JSON (<see cref="EnvironmentSettings"/>), for a saved world's
+        /// environment.json. View-only settings are not part of the world.</summary>
+        public string ExportSettingsJson() => JsonUtility.ToJson(new EnvironmentSettings
+        {
+            version = EnvironmentSettings.CurrentVersion,
+            surfaceGravity = surfaceGravity, dayLengthHours = dayLengthHours, axialTiltDeg = axialTiltDeg,
+            atmosphereLossPercentPerGyr = atmosphereLossPercentPerGyr, waterInventoryEarthOceans = waterInventoryEarthOceans,
+            atmospherePreset = atmospherePreset, surfacePressureBar = surfacePressureBar, atmosphere = atmosphere,
+            starFlux = starFlux, planetAlbedo = planetAlbedo, initialSurfaceTemperatureC = initialSurfaceTemperatureC,
+            overrideEquilibrium = overrideEquilibrium, equilibriumSurfaceTemperatureC = equilibriumSurfaceTemperatureC,
+            surfaceCoolingTimescaleMyr = surfaceCoolingTimescaleMyr, basinCoolingFactor = basinCoolingFactor,
+            carbonCycle = carbonCycle, outgassingRelative = outgassingRelative, weatheringTimescaleMyr = weatheringTimescaleMyr,
+            crust = crust
+        }, true);
+
+        /// <summary>Applies settings saved by <see cref="ExportSettingsJson"/> and redraws.</summary>
+        public void ImportSettingsJson(string json)
+        {
+            var e = JsonUtility.FromJson<EnvironmentSettings>(json);
+            if (e.version > EnvironmentSettings.CurrentVersion)
+                throw new System.IO.InvalidDataException($"environment settings version {e.version} is newer than this build");
+            surfaceGravity = e.surfaceGravity; dayLengthHours = e.dayLengthHours; axialTiltDeg = e.axialTiltDeg;
+            atmosphereLossPercentPerGyr = e.atmosphereLossPercentPerGyr; waterInventoryEarthOceans = e.waterInventoryEarthOceans;
+            atmospherePreset = _appliedPreset = e.atmospherePreset; surfacePressureBar = e.surfacePressureBar; atmosphere = e.atmosphere;
+            starFlux = e.starFlux; planetAlbedo = e.planetAlbedo; initialSurfaceTemperatureC = e.initialSurfaceTemperatureC;
+            overrideEquilibrium = e.overrideEquilibrium; equilibriumSurfaceTemperatureC = e.equilibriumSurfaceTemperatureC;
+            surfaceCoolingTimescaleMyr = e.surfaceCoolingTimescaleMyr; basinCoolingFactor = e.basinCoolingFactor;
+            carbonCycle = e.carbonCycle; outgassingRelative = e.outgassingRelative; weatheringTimescaleMyr = e.weatheringTimescaleMyr;
+            crust = e.crust;
+            _bulkValid = false; _histDirty = true;
+            if (_planet != null) _planet.MarkPreviewDirty();
+        }
+
         // ---------------------------------------------------------------- diagnostics (last redraw)
         /// <summary>Volume-weighted planet mean of the column composition before scaling (what the tectonics alone
         /// implies) and after the global constraint, both as fractions. Order as <see cref="CrustComposition.Fractions"/>.</summary>
@@ -232,7 +266,7 @@ namespace PlanetGen.Surface
         /// <summary>Physical radius of the planet, km (tectonics setting).</summary>
         public float PhysicalRadiusKm => RadiusKm;
 
-        float NowMyr => _planet != null && _planet.HasSimulation ? _planet.CurrentTimeMyr : 0f;
+        float NowMyr => _planet != null && _planet.HasSurfaceData ? _planet.CurrentTimeMyr : 0f;
 
         // ---------------------------------------------------------------- seasons, sun (CLOUDS.md §2.4, §3.4)
         // The playback clock and the displayed spin belong to the timeline (PlanetTectonicsMesh.PlaybackSeconds,
@@ -476,7 +510,7 @@ namespace PlanetGen.Surface
         }
 
         bool WantView(PlanetTectonicsMesh planet)
-            => showNaturalView && isActiveAndEnabled && planet.HasSimulation && planet.showPreviewMesh;
+            => showNaturalView && isActiveAndEnabled && planet.HasSurfaceData && planet.showPreviewMesh;
 
         void HideView()
         {
@@ -715,7 +749,7 @@ namespace PlanetGen.Surface
         public float SteamSeaAmount { get; private set; }
 
         bool WantAtmosphere(PlanetTectonicsMesh planet)
-            => showAtmosphere && isActiveAndEnabled && planet != null && planet.HasSimulation && planet.showPreviewMesh;
+            => showAtmosphere && isActiveAndEnabled && planet != null && planet.HasSurfaceData && planet.showPreviewMesh;
 
         void UpdateAtmosphere()
         {

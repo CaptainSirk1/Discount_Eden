@@ -473,7 +473,7 @@ namespace PlanetGen.Tectonics.MeshSim
         public NativeArray<float3> faultDir;
         // passive material history (never read by the mechanics)
         public NativeArray<float4> prov;
-        public NativeArray<float> metaGrade;
+        public NativeArray<float> metaGrade, orogAge;
 
         public void Execute(int i)
         {
@@ -530,7 +530,12 @@ namespace PlanetGen.Tectonics.MeshSim
             // --- accumulators ---
             float cl = rClose[i], op = rOpen[i], sh = rShear[i], crumple = rCrumple[i], over = rOver[i];
             float od = math.exp(-dt / P.orogenyDecay);
-            orogeny[i] = orogeny[i] * od + (crumple + P.overThick * over) * dt * P.orogenyGain;
+            float oroRate = (crumple + P.overThick * over) * P.orogenyGain;   // orogeny index added per Myr
+            orogeny[i] = orogeny[i] * od + oroRate * dt;
+            // passive: last active orogeny. Overriding-plate thickening counts only as far as the crust is continental
+            // (Andean margins); intra-oceanic arcs are recorded by arc, not as orogeny.
+            float oroRecordRate = (crumple + P.overThick * over * cfNow) * P.orogenyGain;
+            orogAge[i] = OrogenyRecord.Advance(orogAge[i], oroRecordRate, dt);
             // passive history: sinks and delamination remove the column's mix unchanged; floor fill adds primary
             // crust (the same share ageMix uses); metamorphic grade = peak orogeny the material has seen
             prov[i] = math.lerp(new float4(1f, 0f, 0f, 0f), prov[i], ageMix);

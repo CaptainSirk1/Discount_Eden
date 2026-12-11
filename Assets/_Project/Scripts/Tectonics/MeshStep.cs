@@ -304,7 +304,7 @@ namespace PlanetGen.Tectonics.MeshSim
             damage = s.damage, flashSplit = s.flashSplit, flashCollapse = s.flashCollapse, magma = s.magma,
             achieved = s.achieved, arcW = s.arcW, sinkSub = s.sinkSub, srcFloor = s.srcFloor, sinkFelsic = s.sinkFelsic,
             sinkDelam = s.sinkDelam, sinkDelamFelsic = s.sinkDelamFelsic, accrete = s.accrete,
-            faultType = s.faultType, faultDir = s.faultDir, prov = s.prov, metaGrade = s.metaGrade
+            faultType = s.faultType, faultDir = s.faultDir, prov = s.prov, metaGrade = s.metaGrade, orogAge = s.orogAge
         };
 
         public static MeshErosionJob Erosion(SphereMeshState s, in MeshParams M, float dt) => new MeshErosionJob
@@ -340,7 +340,7 @@ namespace PlanetGen.Tectonics.MeshSim
             orogeny = s.orogeny, extension = s.extension, arc = s.arc, shear = s.shear, hotspot = s.hotspot,
             faultActivity = s.faultActivity, damage = s.damage, magma = s.magma, tension = s.tension,
             flashSplit = s.flashSplit, flashCollapse = s.flashCollapse, stats = s.stats, ledger = s.ledger, convAccrete = s.convAccrete,
-            matCoord = s.matCoord, prov = s.prov, metaGrade = s.metaGrade, sx = s.sx
+            matCoord = s.matCoord, prov = s.prov, metaGrade = s.metaGrade, orogAge = s.orogAge, sx = s.sx
         };
 
         /// <summary>Diagnostics only: makes every topology sweep scan all triangles (the pre-2026-12-10 behaviour),
@@ -492,6 +492,7 @@ namespace PlanetGen.Tectonics.MeshSim
                 float A = MeshGeom.DualArea(s.V, s.O, s.vc, s.pos, i);
                 s.area[i] = A; s.thickness[i] = t; s.volume[i] = t * A; s.felsic[i] = t * A * fel; s.age[i] = age;
                 s.matCoord[i] = s.pos[i]; s.prov[i] = new float4(1f, 0f, 0f, 0f); s.metaGrade[i] = 0f;   // passive
+                s.orogAge[i] = OrogenyRecord.Never;
                 float cf = MeshLimits.CrustType(t, t * A, t * A * fel, M);
                 s.cfrac[i] = cf;
                 s.density[i] = MeshLimits.Density(cf, age);

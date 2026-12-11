@@ -122,6 +122,10 @@ namespace PlanetGen.Tectonics.MeshSim
 
         public int Count => _steps.Count;
 
+        /// <summary>Every logged change in step order: the settings in effect from that step on.</summary>
+        public IEnumerable<(int step, MeshSettings settings)> Entries
+        { get { for (int i = 0; i < _steps.Count; i++) yield return (_steps[i], _settings[i]); } }
+
         public void Clear() { _steps.Clear(); _settings.Clear(); _lastJson = null; }
 
         /// <summary>Records the settings a batch starting at this step is scheduled with, if they changed.</summary>

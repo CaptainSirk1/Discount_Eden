@@ -22,7 +22,10 @@ namespace PlanetGen.Tectonics.MeshSim
         /// <summary>Felsic: differentiated share of the crust (continental material), independent of thickness.</summary>
         Felsic,
         /// <summary>Blocks: rigid continental blocks of the last step, one colour each (grey = not in a block).</summary>
-        Blocks
+        Blocks,
+        /// <summary>OrogenyAge: time since the last active orogeny (passive record). Orange = active now, fading to dark
+        /// violet at 1500 Myr; dimmed elevation = never.</summary>
+        OrogenyAge
     }
 
     [BurstCompile]
@@ -36,7 +39,7 @@ namespace PlanetGen.Tectonics.MeshSim
         [ReadOnly] public NativeArray<byte> alive, faultType;
         [ReadOnly] public NativeArray<int> blockId;
         [ReadOnly] public NativeArray<float3> pos, vel;
-        [ReadOnly] public NativeArray<float> thickness, cfrac, felsic, volume, age, faultActivity, orogeny, hotspot, flashSplit, flashCollapse, damage, tension, achieved, magma;
+        [ReadOnly] public NativeArray<float> thickness, cfrac, felsic, volume, age, faultActivity, orogeny, hotspot, flashSplit, flashCollapse, damage, tension, achieved, magma, orogAge;
 
         [WriteOnly, NativeDisableParallelForRestriction] public NativeArray<float3> verts;
         [WriteOnly, NativeDisableParallelForRestriction] public NativeArray<UnityEngine.Color32> colors;
@@ -167,6 +170,13 @@ namespace PlanetGen.Tectonics.MeshSim
                     if (b < 0) return Elevation(i) * 0.35f + new float4(0f, 0f, 0f, 0.65f);
                     float h = TMath.Rand01((uint)b * 2654435761u);
                     return new float4(Hsv(h, 0.6f, 0.9f), 1f);
+                }
+                case 17: // time since the last active orogeny
+                {
+                    float oa = orogAge[i];
+                    if (!OrogenyRecord.Has(oa)) return Elevation(i) * 0.3f + new float4(0f, 0f, 0f, 0.7f);
+                    float x = math.saturate(math.sqrt(oa / 1500f));   // sqrt: more contrast among young belts
+                    return new float4(math.lerp(new float3(1f, 0.55f, 0.05f), new float3(0.25f, 0.08f, 0.4f), x), 1f);
                 }
                 default: return Elevation(i);
             }

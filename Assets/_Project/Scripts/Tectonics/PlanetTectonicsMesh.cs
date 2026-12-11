@@ -345,7 +345,7 @@ namespace PlanetGen.Tectonics.MeshSim
         public bool IsAnimating => _playing;
         public int StepIndex => _run?.StepIndex ?? 0;
         public int TotalSteps => LastStepMyr > 0f ? Mathf.Max(1, Mathf.CeilToInt(totalTimeMyr / LastStepMyr)) : 0;
-        public float CurrentTimeMyr => StepIndex * LastStepMyr;
+        public float CurrentTimeMyr => IsFinalized ? _final.Snapshot.header.timeMyr : StepIndex * LastStepMyr;
         public float Progress => TotalSteps > 0 ? Mathf.Clamp01(StepIndex / (float)TotalSteps) : 0f;
         public bool IsFinished => HasSimulation && StepIndex >= TotalSteps;
         public float EffectiveMyrPerSecond { get; private set; }
@@ -428,7 +428,7 @@ namespace PlanetGen.Tectonics.MeshSim
         /// <summary>True while a replay frame is shown instead of the live view.</summary>
         public bool IsReplaying => _replayFrame >= 0;
         /// <summary>Simulated time of what the view shows.</summary>
-        public float DisplayTimeMyr => IsReplaying ? _replay.TimeAt(_replayFrame) : CompletedTimeMyr;
+        public float DisplayTimeMyr => IsFinalized ? CurrentTimeMyr : IsReplaying ? _replay.TimeAt(_replayFrame) : CompletedTimeMyr;
         public bool IsReplayPlaying => _replayPlaying;
         public int ReplayFrameCount => _replay.Count;
         public long ReplayBytes => _replay.Bytes;
@@ -584,6 +584,7 @@ namespace PlanetGen.Tectonics.MeshSim
         public bool TryGetSurfaceView(out TectonicSurfaceView view)
         {
             view = default;
+            if (IsFinalized) { view = _final.View(previewRadius); return true; }
             if (!HasSimulation || _jobsInFlight) return false;
             var s = _run.State;
             view = new TectonicSurfaceView
@@ -606,6 +607,127 @@ namespace PlanetGen.Tectonics.MeshSim
             _mapRequestTime = Time.realtimeSinceStartup;
         }
 
+        // ================================================================== final planet (GEOLOGICAL_OUTPUT.md §5.3)
+        FinalizedSurfaceView _final;
+
+        /// <summary>True when the planet shows a final (saved) planet instead of a simulation. Tectonics has ended:
+        /// there is no simulation, timeline or preview mesh; the Surface view draws it from the snapshot.</summary>
+        public bool IsFinalized => _final != null;
+        /// <summary>The final planet's geological snapshot, or null.</summary>
+        public GeologicalSnapshot FinalSnapshot => _final?.Snapshot;
+        /// <summary>Where the final planet was saved or loaded from (set by the world layer), for display only.</summary>
+        [NonSerialized] public string finalSource;
+        /// <summary>True when downstream views have planet data to draw: a simulation or a final planet.</summary>
+        public bool HasSurfaceData => HasSimulation || IsFinalized;
+
+        /// <summary>
+        /// Builds the geological snapshot (contract v1) of the current simulation state. Fails while a rewind runs or a
+        /// replay frame is shown (the snapshot describes the live state: rewind to the frame first). Pauses a running
+        /// animation.
+        /// </summary>
+        public bool TryBuildGeologicalSnapshot(out GeologicalSnapshot snap, out string reason)
+        {
+            snap = null; reason = null;
+            if (!HasSimulation) { reason = "There is no simulation."; return false; }
+            if (IsRewinding) { reason = "A rewind is running. Wait for it to finish."; return false; }
+            if (IsReplaying) { reason = "A replay frame is shown. Rewind to it first (Rewind to shown frame), or return to the live view."; return false; }
+            Pause();
+            CompleteJobs();
+            var s = _run.State;
+            var M = _run.CurrentParams;
+            float time = CurrentTimeMyr;
+
+            var remap = new int[s.VCap];
+            int n = 0;
+            for (int i = 0; i < s.VCap; i++) remap[i] = s.alive[i] != 0 ? n++ : -1;
+            int nt = 0;
+            for (int t = 0; t < s.TCap; t++) if (s.triAlive[t] != 0) nt++;
+
+            snap = new GeologicalSnapshot
+            {
+                position = new float3[n], triangles = new int[nt * 3],
+                crustThicknessKm = new float[n], felsicFraction = new float[n], crustAgeMyr = new float[n],
+                velocityRadPerMyr = new float3[n], faultType = new byte[n], faultActivity = new float[n],
+                faultStrike = new float3[n], damage = new float[n], orogeny = new float[n], extension = new float[n],
+                arcVolcanism = new float[n], shear = new float[n], plumeExposure = new float[n],
+                materialCoord = new float3[n], provenance = new float4[n], metamorphicGrade = new float[n],
+                lastOrogenyMyr = new float[n]
+            };
+            for (int i = 0; i < s.VCap; i++)
+            {
+                int k = remap[i];
+                if (k < 0) continue;
+                float vol = s.volume[i];
+                snap.position[k] = s.pos[i];
+                snap.crustThicknessKm[k] = s.thickness[i];
+                snap.felsicFraction[k] = vol > 0f ? math.saturate(s.felsic[i] / vol) : 0f;
+                snap.crustAgeMyr[k] = s.age[i];
+                snap.velocityRadPerMyr[k] = s.vel[i];
+                snap.faultType[k] = s.faultType[i];
+                snap.faultActivity[k] = s.faultActivity[i];
+                snap.faultStrike[k] = s.faultDir[i];
+                snap.damage[k] = s.damage[i];
+                snap.orogeny[k] = s.orogeny[i];
+                snap.extension[k] = s.extension[i];
+                snap.arcVolcanism[k] = s.arc[i];
+                snap.shear[k] = s.shear[i];
+                snap.plumeExposure[k] = s.hotspot[i];
+                snap.materialCoord[k] = s.matCoord[i];
+                snap.provenance[k] = s.prov[i];
+                snap.metamorphicGrade[k] = s.metaGrade[i];
+                snap.lastOrogenyMyr[k] = OrogenyRecord.LastOrogenyMyr(s.orogAge[i], time);
+            }
+            int w = 0;
+            for (int t = 0; t < s.TCap; t++)
+            {
+                if (s.triAlive[t] == 0) continue;
+                snap.triangles[w++] = remap[s.V[t * 3]]; snap.triangles[w++] = remap[s.V[t * 3 + 1]]; snap.triangles[w++] = remap[s.V[t * 3 + 2]];
+            }
+
+            var h = snap.header;
+            h.seed = seed;
+            h.settings = _run.Settings;
+            foreach (var e in _settingsLog.Entries) h.settingsLog.Add(new SettingsLogEntry { step = e.step, settings = e.settings });
+            h.stateHash = MeshMetrics.StateHash(s).ToString("X16");
+            h.timeMyr = time; h.stepIndex = StepIndex; h.dtMyr = LastStepMyr;
+            h.physicalRadiusKm = physicalRadiusKm;
+            h.oceanicThicknessKm = M.P.oceanThick; h.continentalThicknessKm = M.P.contThick;
+            h.continentalThresholdKm = 0.75f * M.P.contThick;
+            h.globalThermalAgeMyr = GlobalThermalAgeMyr; h.globalHeat = M.globalHeat;
+            for (int k = 0; k < s.ConvCount; k++)
+            {
+                var c = s.conv[k];
+                h.convectionCells.Add(new ConvectionCellRecord { position = c.pos, temperature = c.temp, amplitude = c.amplitude, phase = c.phase.ToString() });
+            }
+            var d = MeshDiagnostics.Compute(s, M, physicalRadiusKm, time);
+            h.crustVolumeKm3 = d.crustVolume; h.expectedVolumeKm3 = d.expectedVolume; h.residualKm3 = d.residual;
+            h.felsicVolumeKm3 = d.felsicVolume; h.felsicResidualKm3 = d.felsicResidual;
+            h.vertexCount = n; h.triangleCount = nt;
+
+            string err = snap.Validate();
+            if (err != null) { reason = "Snapshot is inconsistent: " + err; snap = null; return false; }
+            return true;
+        }
+
+        /// <summary>
+        /// Ends tectonics and shows a final planet from its snapshot: the simulation, timeline and preview are freed,
+        /// and downstream views (the Surface view) redraw from the snapshot. One-way; Clear or a new run leaves it.
+        /// </summary>
+        public void ShowFinalized(GeologicalSnapshot snap, string source = null)
+        {
+            if (snap == null) throw new ArgumentNullException(nameof(snap));
+            string err = snap.Validate();
+            if (err != null) throw new ArgumentException("Snapshot is inconsistent: " + err);
+            Clear();
+            _final = new FinalizedSurfaceView(snap);
+            finalSource = source;
+            VertexCount = snap.VertexCount; TriangleCount = snap.TriangleCount;
+            _previewDirty = true;
+            RepaintViews();
+        }
+
+        void DisposeFinal() { _final?.Dispose(); _final = null; finalSource = null; }
+
         // ================================================================== lifecycle
         void OnEnable()
         {
@@ -623,6 +745,7 @@ namespace PlanetGen.Tectonics.MeshSim
             UnityEditor.EditorApplication.update -= EditorTick;
 #endif
             DisposeSimulation();
+            DisposeFinal();
             DestroyPreview();
             SafeDestroy(_autoMaterial); _autoMaterial = null;
             SafeDestroy(_autoWire); _autoWire = null;
@@ -679,6 +802,7 @@ namespace PlanetGen.Tectonics.MeshSim
         public void Clear()
         {
             DisposeSimulation();
+            DisposeFinal();
             DestroyPreview();
             Points = Array.Empty<PlanetPoint>();
             ConvectionPoints = Array.Empty<Convection>();
@@ -744,7 +868,12 @@ namespace PlanetGen.Tectonics.MeshSim
             float now = Time.realtimeSinceStartup;
             float wall = Mathf.Clamp(now - _lastTick, 0f, 0.1f);
             _lastTick = now;
-            if (!HasSimulation) return;
+            if (!HasSimulation)
+            {
+                // a final planet: no simulation; redraw downstream views when something asked for it
+                if (IsFinalized && _previewDirty) { _previewDirty = false; PreviewUploaded?.Invoke(this); }
+                return;
+            }
             if (_playing) _simWallSeconds += wall;
             AdvanceHead(wall);
             if (TickDisplayClock(wall)) RepaintViews();
@@ -839,6 +968,7 @@ namespace PlanetGen.Tectonics.MeshSim
         void BeginSimulation()
         {
             DisposeSimulation();
+            DisposeFinal();
             _runTimer = System.Diagnostics.Stopwatch.StartNew();
             _run = new MeshRun();
             _run.Begin(Settings());
@@ -893,7 +1023,7 @@ namespace PlanetGen.Tectonics.MeshSim
                 thickness = s.thickness, cfrac = s.cfrac, felsic = s.felsic, volume = s.volume, age = s.age,
                 faultActivity = s.faultActivity, orogeny = s.orogeny, hotspot = s.hotspot,
                 flashSplit = s.flashSplit, flashCollapse = s.flashCollapse, damage = s.damage, tension = s.tension,
-                achieved = s.achieved, magma = s.magma,
+                achieved = s.achieved, magma = s.magma, orogAge = s.orogAge,
                 verts = _verts, colors = _colors
             }.Schedule(s.VCap + 1, 512, dependency);
             var ij = new MeshPreviewIndexJob
@@ -1231,7 +1361,8 @@ namespace PlanetGen.Tectonics.MeshSim
                 elevationKm = TMath.ElevationKm(t, s.age[i], _run.CurrentParams.P),
                 felsic = s.volume[i] > 0f ? s.felsic[i] / s.volume[i] : 0f,
                 damage = s.damage[i],
-                materialCoord = s.matCoord[i], provenance = s.prov[i], metamorphicGrade = s.metaGrade[i]
+                materialCoord = s.matCoord[i], provenance = s.prov[i], metamorphicGrade = s.metaGrade[i],
+                lastOrogenyMyr = OrogenyRecord.LastOrogenyMyr(s.orogAge[i], CurrentTimeMyr)
             };
         }
 
