@@ -1,0 +1,273 @@
+# Final Detailing Pass
+
+Status: **draft** (2026-12-11). Everything here is **Open** until approved, except where marked Confirmed or
+Decided. Nothing is implemented beyond the empty `FinalDetailPass.Run` in `Scripts/World/WorldStore.cs`.
+
+The detailing pass runs once, when the user presses "Proceed with this Planet" (`GEOLOGICAL_OUTPUT.md` §5.3). It turns
+the frozen tectonic state into the planet's lasting geography: the data every later system and every finer LOD
+elaborates on.
+
+## 1. Requirements
+
+**Confirmed** (user, 2026-12-11):
+- Visually, the pass needs little. The coastlines need work, and continental terrain should show the environmental
+  factors that are visible from space.
+- Most of its results are worth storing in abstract, less visible forms. Example: the Mississippi isn't visible from
+  space, but later systems must know where it is (plants grow along it).
+- Mountains need the general direction of their ridgelines, plus noise that follows reality well enough for clean
+  LOD transitions. The fine detail isn't visible at this stage.
+- Goals include realistic ocean ridges and accounting for sufficiently significant hydrology.
+- The main test is that the data supports both realism and consistency all the way down the LOD tree.
+- Saved fields may change later. Raw orogeny is less useful than data that shows the actual shape of a mountain range.
+
+**Decided** (user, 2026-12-11):
+- **Rivers stay where they are**, however the player changes the climate. Their water level can change.
+- **New rivers are rare** and come from player action, such as digging a canal. They are player modifications, stored
+  as such.
+- **Generation creates lakes** (Confirmed, 2026-12-11): where a river's downhill flow is interrupted, including
+  terminal lakes, at any LOD level (§6.2).
+- **Changing the climate does not create lakes.** A wetter climate doesn't turn a desert into a lake. Sea level may
+  vary, so an ocean can advance or retreat.
+- **The climate stays changeable throughout gameplay.** Gameplay is too short for large geographic change, so the
+  geography is fixed at finalisation.
+
+Consequence: the pass uses a **formation climate**, the long-term climate that shaped the landscape. It is used only
+to shape terrain and drainage. The gameplay climate is a separate, later system. It reads the fixed geography and
+never changes it.
+
+## 2. Scale
+
+At ~20k vertices on an Earth-size planet, mesh vertices are ~160 km apart. The Andes are about two vertices wide and
+a large river basin spans tens of vertices. So:
+- Mean elevation, crust type and basins can live on the mesh.
+- Crestlines, ridge axes and river routes can't. They need vector features (splines) placed between vertices.
+- Fine terrain (individual ridges, valleys, coastline wiggles) is procedural: generated on demand by a deterministic
+  function, never stored.
+
+## 3. Core idea: one elevation function
+
+Proposed. Every LOD, from the orbital view to ground level, evaluates the **same deterministic elevation function**.
+A finer LOD adds more octaves of detail; it never replaces coarser ones.
+
+    elevation(p, detail level) = base(p)              isostatic elevation from the geology (sampler)
+                               + features(p)          splines with type-specific cross-section profiles
+                               + erosion(p)           the pass's stored erosion adjustment
+                               + fabric(p, level)     directional noise steered by stored fields
+
+- **Coastlines follow for free.** A coastline is where the function crosses sea level, at any LOD and any sea level.
+  It needs no storage, and the coast seen from orbit is the coast walked along later.
+- **Conflict with today's code.** The current sub-vertex detail (`detailReliefKm` and the coastline noise) exists only
+  in the Natural view shader, as a view setting. It must become a shared, versioned function evaluated identically
+  by the shader and by CPU code from saved inputs. GPU/CPU agreement at metre scale falls under cross-platform
+  determinism, which CLAUDE.md lists as Open (§9, question 1).
+- **Generation versioning.** The function's version is saved with the world. Changing the function changes every
+  unmodified region, so older versions must stay available, or saves must be marked incompatible.
+
+## 4. Outputs
+
+Proposed. Stored in a new world file, `detail.bin`, in the same sectioned container as `geology.bin`
+(`GEOLOGICAL_OUTPUT.md` §5.3), with its own contract version. The geology is not modified.
+
+### 4.1 Features (splines)
+
+Only for features whose identity and route matter at a distance:
+
+| Feature | Source data | Stored per point |
+|---|---|---|
+| Mountain crestline | orogeny, fault strike, convergence direction | height above base, half-width, asymmetry, style, age |
+| Ocean ridge segment | divergent faults, spreading rate | spreading rate, axis depth |
+| Transform fault | offsets between ridge segments | slip direction |
+| Trench | convergent oceanic faults | depth, polarity (which side subducts) |
+| Rift axis | extension, divergent continental faults | width, maturity |
+| Volcanic chain | arc volcanism, plume exposure | activity, spacing |
+| River trunk | drainage (§6) | catchment area, corridor width, valley depth |
+
+Each feature type has a **cross-section profile** that turns a spline into terrain. Examples:
+- a collision belt is broad with a plateau;
+- an Andean arc is narrow, with a volcanic crest and a trench offshore;
+- a slow-spreading ridge has a central rift valley;
+- a fast-spreading ridge is a smooth rise.
+
+Profiles are code (part of the versioned function), not data.
+
+### 4.2 Fields (per vertex)
+
+Interpolated by the contract sampler like the geological fields. This is what replaces raw orogeny as the description
+of terrain shape:
+
+| Field | Meaning |
+|---|---|
+| `reliefAmplitudeKm` | envelope of local relief: high and rugged where young and high, subdued where old |
+| `fabricDirection` | tangent unit vector: the grain of the terrain (ridges and valleys run along it) |
+| `fabricStrength` | 0 = no grain, 1 = strongly linear (fold-and-thrust belts, abyssal hills) |
+| `terrainStyle` | category, e.g. shield, fold-and-thrust belt, plateau, volcanic arc, rift, sediment plain, eroded orogen, continental shelf, abyssal plain, abyssal hills |
+| `erosionAdjustKm` | the pass's erosion and deposition (§6), kept separate so the geology stays authoritative |
+| drainage fields | see §6 |
+| formation climate | annual-mean temperature and precipitation (§5) |
+
+**Why fields as well as splines:** a mountain range is hundreds of parallel ridges, far too many to store as splines.
+A grain direction plus directional noise gives believable ridge-and-valley terrain at every LOD, and stays
+consistent because it is deterministic.
+
+### 4.3 Existing geological fields
+
+The raw indices (orogeny, extension and so on) stay in `geology.bin` as the pass's inputs. Later systems should read
+the descriptors above instead. Whether they stay in the contract long-term is in §9.
+
+## 5. Formation climate
+
+Proposed. A coarse annual-mean climate, computed once to shape terrain and drainage. It is not the gameplay climate.
+- **Temperature:** from the Surface system's equilibrium climate, latitude and elevation. The existing
+  `TryBuildGeography` stand-in is a starting point.
+- **Precipitation:** latitude bands from rotation and tilt (Hadley, Ferrel and polar cells), carried by the prevailing
+  winds, reduced with distance from the ocean, raised on windward slopes, with rain shadows behind mountains.
+- **Ice:** whether ice sheets shaped the terrain (fjords, glacial valleys). Its scope is an open question (§9).
+
+## 6. Hydrology
+
+Proposed. Drainage comes from the terrain; rivers don't come first.
+
+1. **Routing.** Each vertex drains to its steepest-descent neighbour. Pits are filled, except where the formation
+   climate is too dry to overflow them; those become closed (endorheic) basins.
+2. **Catchment.** Accumulate area downstream. This is climate-independent and is the **primary stored quantity**.
+3. **Formation discharge.** Accumulate runoff (precipitation minus evaporation) to get the discharge that shaped the
+   valleys.
+4. **Erosion.** A stream-power rule widens and deepens valleys according to discharge and rock erodibility (felsic,
+   sediment or crystalline crust; the `crust` composition). The result goes to `erosionAdjustKm`. Divides then fall
+   on real ridges, and rivers always run downhill.
+5. **Trunks.** Paths above a catchment threshold become river splines. Each stores a **corridor**: a polyline plus a
+   width within which finer LODs place the channel and its meanders. The route and the outlet are fixed here,
+   because neighbouring regions generated separately must agree where a river goes (CLAUDE.md: lower levels
+   elaborate, never contradict).
+
+**Stored:** receiver (downstream vertex) per vertex, catchment area, basin id, trunk corridors, closed-basin extents.
+
+**Drainage includes the continental shelf.** Sea level can fall during gameplay, so routes are computed down to the
+shelf edge. When the sea retreats, rivers extend across the exposed shelf along routes that already exist. When it
+rises, river mouths drown into estuaries.
+
+### 6.1 During gameplay (Decided, from §1)
+
+- The drainage graph is fixed. A change in climate changes **runoff**, and therefore discharge and water level. It
+  never changes routes.
+- Discharge is one pass over the fixed graph in downstream order: each vertex adds its runoff to its receiver's. That
+  is cheap, aggregate simulation; it doesn't scale with interactive resolution.
+- Closed basins: a wetter climate never creates a lake that wasn't there (Decided). Whether an existing terminal lake
+  may rise toward its stored maximum extent is an open question (§9).
+- Player-made rivers and canals are player modifications that edit the graph locally.
+
+### 6.2 Finer LODs (user plan, 2026-12-11)
+
+**Confirmed** as the intended direction (details Open):
+- Each LOD level adds more river splines, and splines behave differently per level.
+- High levels hold the core tributaries.
+- The lowest levels only add erosion texture to the terrain.
+
+Constraints this design must meet so the hierarchy stays consistent (proposed):
+- **Nesting.** A level's splines are tributaries of the level above. Each joins its parent at a confluence, and its
+  catchment lies inside the parent's. Finer basins subdivide coarser ones and never cross a parent divide.
+- **Locality.** Tributaries are generated per parent segment, from the parent and a seed derived from it, within that
+  segment's side catchment. This keeps generation spatially bounded (no need to load a whole Amazon basin) and
+  independent of loading order.
+- **Downhill and in step with the terrain.** At each level the elevation function includes that level's carving. A
+  confluence sits at the parent's elevation there, and every channel descends monotonically. Below the stored trunks,
+  generation is probably river-first: place the channels inside the parent constraints, then shape terrain around
+  them, which guarantees downhill flow.
+- **Lakes.** Fine levels may create lakes where flow is interrupted (user, Confirmed). A lake with an outlet is
+  consistent at any level: its water continues to the parent. A terminal lake (no outlet) means its water never
+  reaches the parent. That is physical only where evaporation can match inflow, so proposed: fine-level terminal lakes
+  only where the formation climate is dry enough, or inside a closed basin the parent already marks. In wet areas a
+  pit fills to its lowest rim and overflows as an ordinary lake.
+- **Drainage density** (how close channels sit) depends on the formation climate and rock erodibility. It may need
+  to be stored per vertex for the levels below to read.
+- **Water.** Discharge at a level comes from its catchment and the current gameplay runoff, computed only where that
+  level is loaded. The erosion-texture levels carry no water.
+
+**Seams (discussion, 2026-12-11).**
+- **Where they come from.** Two river systems grown independently (from separate tiles, or upward from springs) can
+  disagree where they meet. Under this design no fine system is independent: the detail pass computes the coarse
+  drainage for the whole planet (cheap at mesh resolution), so every piece of land already belongs to exactly one
+  coarse basin. Every fine network descends from that one global tree. Neighbouring fine systems meet only at
+  divides, where no water crosses.
+- **The rule that keeps it seamless:** every generation decision may depend only on data from the coarser levels,
+  which every region can see. Then two regions generated at different times compute the same result for anything
+  they share: a divide between sibling sub-catchments, a confluence, a lake rim.
+- **What still breaks it:**
+  - a decision that uses data only one side has, e.g. fine terrain noise on one side lowering a divide below the
+    other side's channel;
+  - terrain noise ignoring the network. Under river-first generation the terrain must rise away from channels up to
+    the divide, with noise kept inside that constraint;
+  - adjacent regions generated with different generation versions. Caches can be regenerated, but a region anchored
+    by player modifications can't. Generation versioning has to handle this;
+  - player modifications such as canals. These are intentional; they edit the network locally.
+- **Impact-crater fallback (user idea).** Where a genuine conflict remains, place a crater large enough to hold a
+  terminal lake. Physically reasonable: real crater lakes include Manicouagan, Pingualuit and Bosumtwi. Caveats:
+  - the crater is itself a cross-region decision. It must be computed identically by both sides (from coarser-level
+    data), or it creates a new seam;
+  - if conflicts are systematic, craters would line up along region boundaries, which players would notice. Better
+    to use it as a rare safety net, and to treat any crater pattern as a bug report;
+  - a crater population could also be a natural feature type placed by the detail pass (old, eroded craters on an
+    active planet). The fallback could then reuse that machinery.
+
+**Traversal (user, 2026-12-11).** Movement through the LODs is mostly by rocket or space elevator, on flight paths
+that can be computed in advance. Consequences:
+- Fine levels can be generated ahead of arrival along the known path and at the destination, so a level may take
+  seconds to generate, not milliseconds per frame.
+- Descending, the view still covers a wide area at moderate detail (the horizon at 100 km altitude is ~1,100 km away),
+  so the coarse and middle levels must be cheap over large areas.
+- Generated levels are caches, rebuildable from saved data. Ground travel between sites still needs on-demand
+  generation.
+
+## 7. Coastlines and other things visible from space
+
+Coastline character comes from the margin type, through the features and fields above:
+- **Active margins** (trench offshore): steep, straight coasts and a narrow shelf.
+- **Passive margins:** wide shelves and drowned river valleys.
+- **Large river mouths:** deltas, sized by formation discharge and sediment.
+- **Formerly glaciated coasts:** fjords (if ice is in scope).
+- **Rifts:** narrow seas with steep flanks.
+
+Other things that are visible from space and should come out right:
+- shallow-shelf colour;
+- large lakes and salt flats in closed basins;
+- ice caps;
+- mountain shading, through relief amplitude and grain;
+- later, deserts versus vegetation, from the precipitation field. Vegetation itself is out of scope here.
+
+## 8. Order of work
+
+Each step adds its own sections, so each is a minor contract version.
+
+1. **Shared elevation function.** Move the detail function out of the view shader into a versioned function with a
+   CPU twin, driven from saved inputs. This is the foundation, and it fixes coastline consistency.
+2. **Tectonic features and fields.** Ridges, transforms, trenches, rifts and orogen crests, plus relief amplitude,
+   grain and style. Needs no climate; all the inputs exist.
+3. **Formation climate.**
+4. **Hydrology and erosion.**
+5. **Coastline character.**
+
+Verification for each step (CLAUDE.md): compiles; runs in Unity; correct (visual inspection, plus checks such as
+"every river reaches the sea or a closed basin" and "the CPU and GPU elevation agree to a stated tolerance"); and
+cost measured at 20k vertices and at the largest supported mesh.
+
+## 9. Open questions
+
+1. **CPU/GPU agreement of the elevation function.** What tolerance is acceptable? To be settled by testing (user, 2026-12-11). A coastline that differs by a few
+   metres between the orbital view and ground level may be invisible; one that differs by a kilometre isn't. This
+   ties into the project-wide cross-platform determinism question.
+2. **Store or recompute the pass's results?** Recommended: **store**. Unlike Surface colours (recomputed on load,
+   `GEOLOGICAL_OUTPUT.md` §7), these results define the world. An algorithm change must not move rivers in existing
+   saves. They are small.
+3. **Lake levels in gameplay.** May an existing lake, terminal ones included (a Caspian), rise and fall within its
+   basin as the climate changes, or is its extent fixed? (Decided: generation creates lakes; climate change
+   doesn't.)
+4. **Ice.** Is glaciation in scope? It needs the formation climate and changes terrain (fjords, U-shaped valleys).
+5. **Raw indices in the contract.** Once the descriptors exist, do orogeny, extension and the other indices stay in
+   the save? Recommended: keep them as inputs, since they're cheap.
+6. **Mesh refinement.** Should the pass refine the mesh (e.g. 4× the vertices) before hydrology, so basins and divides
+   are better resolved? The extra vertices would be stored or regenerated deterministically.
+7. **Feature extraction thresholds.** Which orogens become crestline splines and which only get fields? Where does a
+   river become a stored trunk? These are tuning questions, to settle by inspection.
+8. **Sea level at finalisation.** The pass shapes coasts at the sea level of the chosen moment. How far can gameplay
+   sea level move? That bounds how far below today's sea level the drainage and coastline character must be
+   meaningful.

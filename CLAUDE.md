@@ -146,7 +146,8 @@ All are on `PlanetTectonicsMesh` and its custom inspector (`PlanetTectonicsMeshE
 
 - `Docs/Archive/Tectonics/TECTONICS_REVISION_2.md`: **archived** historical design and verification record for the current mesh tectonics simulation: material accounting, mechanics, test results, unresolved problems, and a tuning guide. Some folders it references (`HeadlessHarness/`, `results/`) were removed and exist only in git history.
 - `Docs/Tectonics/TECTONICS.md`: **active** tectonics design notes: Phase 1 plan, evaluation harness and metric definitions, determinism, baselines, open questions.
-- `Docs/Tectonics/GEOLOGICAL_OUTPUT.md`: geological output contract (fields, units, versioning, saved worlds). **v1 approved** 2026-12-11; not implemented yet; the save file layout is still Open.
+- `Docs/Tectonics/GEOLOGICAL_OUTPUT.md`: geological output contract (fields, units, versioning, saved worlds). **v1 approved** 2026-12-11 and implemented (snapshot, save and load, sampler; Experimental).
+- `Docs/World/FINAL_DETAIL_PASS.md`: **draft** design for the final detailing pass run by "Proceed with this Planet": shared elevation function, tectonic features, formation climate, fixed hydrology, coastlines. Open until approved.
 - `Docs/Surface/SURFACE_COMPOSITION.md`: **draft** proposal for planetary composition, environment settings and the realism ("Natural") view. Open until approved.
 - `Docs/Surface/CLOUDS.md`: **draft** proposal for user-facing planet parameters (gravity, rotation, tilt, atmospheric decay; derived core and magnetic field) and the timeline-tied cloud overlay (approved; the cloud overlay was dropped, see the next entry).
 - `Docs/Surface/ATMOSPHERE_VIEW.md`: **draft** ocean mist and atmospheric tint, the view used during the tectonics phase.
