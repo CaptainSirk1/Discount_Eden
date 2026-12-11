@@ -26,7 +26,7 @@ Shader "PlanetGen/SurfaceNatural"
         _Shininess ("Water shininess", Range(10, 2000)) = 300
         // set by PlanetEnvironment on every redraw
         [HideInInspector] _SeaLevel ("Sea level km", Float) = -1000000
-        [HideInInspector] _ShowWater ("Show water", Float) = 0
+        [HideInInspector] _ShowWater ("Water opacity (0 = hidden)", Float) = 0
         [HideInInspector] _Frozen ("Frozen", Float) = 0
         [HideInInspector] _WaterDeep ("Deep water colour", Vector) = (0.006, 0.02, 0.06, 0)
         [HideInInspector] _SkyRefl ("Sky reflection", Vector) = (0, 0, 0, 0)

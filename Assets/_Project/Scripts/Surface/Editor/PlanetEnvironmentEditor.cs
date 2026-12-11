@@ -119,6 +119,21 @@ namespace PlanetGen.Surface
                     EditorUtility.SetDirty(env);
                     planet.MarkPreviewDirty();
                 }
+
+                EditorGUI.BeginChangeCheck();
+                float lw = EditorGUIUtility.labelWidth;
+                EditorGUIUtility.labelWidth = 40;
+                float op = EditorGUILayout.Slider(new GUIContent("Ocean",
+                    "Opacity of oceans and sea ice, to see the sea floor beneath. Visual only. Also on Planet Environment " +
+                    "(Display → Natural view)."), env.waterOpacity, 0f, 1f, GUILayout.MinWidth(120));
+                EditorGUIUtility.labelWidth = lw;
+                if (EditorGUI.EndChangeCheck())
+                {
+                    Undo.RecordObject(env, "Ocean opacity");
+                    env.waterOpacity = op;
+                    EditorUtility.SetDirty(env);
+                    planet.MarkPreviewDirty();
+                }
             }
         }
 

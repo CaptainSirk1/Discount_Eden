@@ -875,6 +875,7 @@ namespace PlanetGen.Tectonics.MeshSim
             {
                 // a final planet: no simulation; redraw downstream views when something asked for it
                 if (IsFinalized && _previewDirty) { _previewDirty = false; PreviewUploaded?.Invoke(this); }
+                if (IsFinalized && TickDisplayClock(wall)) RepaintViews();   // the view spin also turns a final planet
                 return;
             }
             if (_playing) _simWallSeconds += wall;

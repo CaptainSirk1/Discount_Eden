@@ -125,6 +125,9 @@ namespace PlanetGen.Surface
         [Range(0, 8)] public int constraintIterations = 3;
         [Tooltip("Draw oceans (and sea ice). Off shows the rock beneath; the composition data is the same either way.")]
         public bool showWater = true;
+        [Tooltip("View only: opacity of oceans and sea ice. Lower it to see the sea floor's relief and rock beneath. Also " +
+                 "on the planet inspector's View row.")]
+        [Range(0f, 1f)] public float waterOpacity = 1f;
         [Tooltip("View only: vertical exaggeration of the relief used for lighting (the mesh stays a sphere). Relief of a " +
                  "few km is invisible at planetary scale without it. 0 = smooth sphere.")]
         [Range(0f, 100f)] public float reliefExaggeration = 25f;
@@ -766,7 +769,7 @@ namespace PlanetGen.Surface
 
             bool natural = viewMode == SurfaceViewMode.Natural;
             mat.SetFloat(SeaLevelId, _matSeaLevel);
-            mat.SetFloat(ShowWaterId, natural && showWater && _matSeaLevel > -1e5f ? 1f : 0f);
+            mat.SetFloat(ShowWaterId, natural && showWater && _matSeaLevel > -1e5f ? waterOpacity : 0f);
             mat.SetFloat(FrozenId, _matFrozen ? 1f : 0f);
             mat.SetVector(WaterDeepId, new Vector4(_matDeep.x, _matDeep.y, _matDeep.z, 0f));
             float3 sky = SurfaceWater.SkyFresnel * _matSky;

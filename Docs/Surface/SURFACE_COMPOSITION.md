@@ -502,7 +502,7 @@ Files: `SurfaceWater.cs` (`SurfaceElevationJob`, `SeaLevelJob`, water colours), 
   thickness, age and params).
 - **Per-vertex output (authoritative):** water depth in km. The composition under water is unchanged and queryable.
 - **Thermal:** lava is quenched under water (its glow fades over the first 100 m). Submarine ridges no longer glow.
-- **Colour (linear, Natural mode, `showWater`):**
+- **Colour (linear, Natural mode, `showWater`; `waterOpacity` blends the water over the rock beneath, view only):**
   - Deep body colour from ocean chemistry:
     - pure water: navy (0.006, 0.020, 0.060);
     - shifted to teal-green (0.008, 0.032, 0.026) by dissolved ferrous iron: an anoxic atmosphere (O₂ < 0.2%)
