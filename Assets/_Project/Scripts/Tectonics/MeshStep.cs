@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using Unity.Collections;
 using Unity.Jobs;
 using Unity.Mathematics;
 
@@ -342,6 +343,21 @@ namespace PlanetGen.Tectonics.MeshSim
             matCoord = s.matCoord, prov = s.prov, metaGrade = s.metaGrade, sx = s.sx
         };
 
+        /// <summary>Diagnostics only: makes every topology sweep scan all triangles (the pre-2026-12-10 behaviour),
+        /// to check that the marked sweeps give bit-identical results. Never set by the simulation.</summary>
+        public static bool DiagFullTopologySweeps;
+
+        /// <summary>The topology job with its per-step sweep marks (scratch, freed when the job finishes).
+        /// Callers that build the job themselves with <see cref="Topology"/> must assign <c>dirty</c>.</summary>
+        public static JobHandle ScheduleTopology(SphereMeshState s, in MeshParams M, bool relax, JobHandle dep)
+        {
+            var job = Topology(s, M, relax);
+            job.fullSweeps = DiagFullTopologySweeps;
+            job.dirty = new NativeArray<byte>(s.triAlive.Length, Allocator.TempJob);
+            var h = job.Schedule(dep);
+            return job.dirty.Dispose(h);
+        }
+
         public static MeshSyncJob Sync(SphereMeshState s, in MeshParams M) => new MeshSyncJob
         {
             M = M, V = s.V, O = s.O, vc = s.vc, alive = s.alive, pos = s.pos,
@@ -394,7 +410,7 @@ namespace PlanetGen.Tectonics.MeshSim
                 h = ErosionApply(s, M).Schedule(cap, 512, h);
             }
             if (relax) h = Relax(s, M).Schedule(cap, 256, h);
-            h = Topology(s, M, relax).Schedule(h);
+            h = ScheduleTopology(s, M, relax, h);
             h = Sync(s, M).Schedule(cap, 256, h);
             h = Budget(s, M, dt, step).Schedule(h);
             return h;
@@ -542,7 +558,7 @@ namespace PlanetGen.Tectonics.MeshSim
             var M = ParamsAt(0f);
             // first topology pass on the bare mesh: jitter makes the geodesic mesh non-Delaunay, so this mostly flips.
             // Run before the crust exists so it cannot move material around.
-            MeshStep.Topology(s, M, false).Run();
+            MeshStep.ScheduleTopology(s, M, false, default).Complete();
             var init = new CrustInit
             {
                 uniform = settings.uniformInitialCrust, initialThickness = settings.initialCrustThicknessKm,

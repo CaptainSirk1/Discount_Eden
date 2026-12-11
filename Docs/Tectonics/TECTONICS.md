@@ -680,6 +680,49 @@ solution.
     If the solve is made more accurate by any route (warm start, more iterations, a better preconditioner),
     damage parameters would need retuning to keep the same fragmentation.
 
+### Topology: marked repeat sweeps (Decided, 2026-12-10)
+
+**Why.** Per-pass timing of the topology job (scene settings, ~24.7k live vertices, ~310 Myr), in ms per step:
+
+| Pass | Full sweeps (before) | Marked sweeps |
+|---|---|---|
+| Begin, repair | 0.6 | 0.7 |
+| First flip pass (~2.1 sweeps) | 4.5 | 2.4 |
+| Collisions | 2.8 | 2.8 |
+| Collapse | 2.1 | 2.0 |
+| Split pass (~2.1 split + ~3.5 flip sweeps) | 12.1 | 2.4 |
+| End (stats) | 1.7 | 1.7 |
+| **Total** | **23.7** | **12.0** |
+
+Dead triangle slots were not the cost (they are skipped by a 1-byte check). The cost was ~5.5 full flip sweeps per
+step, each ~2 ms, where every sweep after the first finds a few dozen flips or confirms there are none.
+
+**What changed.**
+- `MeshTopologyJob` keeps a per-step mark byte per triangle slot (bit 0 flip, bit 1 split).
+- Flip, split and collapse mark every triangle around each vertex whose ring, valence or position they changed
+  (`MarkAround`: the vertex's triangles and the triangles across their outer edges).
+- The first flip sweep and the first split sweep of each step still scan everything. Later sweeps visit only marked
+  triangles.
+- A long edge that could not be split keeps its triangle marked, so it is retried (and counted as a capacity hit)
+  exactly as a full sweep would.
+- `MeshStep.ScheduleTopology` allocates and frees the marks (TempJob). Code that builds the job with
+  `MeshStep.Topology` must assign `dirty` itself.
+
+**Why results are unchanged.** `ShouldFlip`, `CanFlip` and `EdgeLen2` read only positions (fixed between edits) and the
+rings and valences of the edge's four vertices. A triangle that is unmarked would give the same "no change" answer
+as last time, and evaluation order is unchanged.
+
+**Verification.**
+- Two runs (scene settings, seed 5423, 20k target) in lockstep: one with marked sweeps, one with the old full
+  sweeps (`MeshStep.DiagFullTopologySweeps`, diagnostics only). State hash, all counters and the material ledger were
+  identical after the initial topology pass and after every 25 steps up to step 350 (312 Myr; 8.3k splits, 3.8k
+  collapses, 23.7k flips).
+- Validator ok at step 370.
+
+**Diagnostics kept.**
+- `MeshTopologyJob.StageJob` runs one topology pass at a time for timing.
+- `MeshStep.DiagFullTopologySweeps` restores full sweeps for A/B checks.
+
 ### Timeline: visual replay and checkpoints (Experimental)
 
 The design, as agreed with the user on 2026-12-08:

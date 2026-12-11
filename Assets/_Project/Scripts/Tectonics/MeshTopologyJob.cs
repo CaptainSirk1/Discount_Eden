@@ -52,7 +52,48 @@ namespace PlanetGen.Tectonics.MeshSim
         // strength-solve solution, carried like vel so a warm start from it stays valid after edits (never read here)
         public NativeArray<float3> sx;
 
+        // Repeat flip / split sweeps only revisit triangles marked here (bit 0 flip, bit 1 split). A flip, split or
+        // collapse marks every triangle around each vertex whose ring, valence or position it changed (MarkAround),
+        // which covers every input of ShouldFlip / CanFlip / EdgeLen2 for the edges those triangles own. Unmarked
+        // triangles would give the same "no change" answer, so results match full sweeps exactly. Per-step scratch,
+        // zeroed, one byte per triangle slot: MeshStep.ScheduleTopology allocates and frees it.
+        public NativeArray<byte> dirty;
+        public bool fullSweeps;   // diagnostics: every sweep scans every triangle (the old behaviour)
+        const byte DirtyFlip = 1, DirtySplit = 2;
+
         int _splits, _collapses, _flips, _subducted, _capHits, _rifts;
+        int _flipSweeps, _splitSweeps;   // diagnostics only (StageJob)
+        bool _flipSwept, _splitSwept;    // a full sweep of each kind has run this step
+
+        /// <summary>Diagnostics: runs one topology stage (0 Begin, 1 Repair, 2 Flip, 3 Collisions, 4 Collapse,
+        /// 5 Split, 6 End) so passes can be timed separately. Writes this stage's
+        /// [splits, collapses, flips, flipSweeps, splitSweeps] to <c>outCounts</c>. Not used by the step.</summary>
+        [BurstCompile]
+        public struct StageJob : IJob
+        {
+            public MeshTopologyJob job;
+            public int stage;
+            public NativeArray<int> outCounts;
+
+            public void Execute()
+            {
+                // as in the full Execute: the first flip sweep of the step is in stage 2, the first split sweep in 5
+                job._flipSwept = stage > 2 && !job.fullSweeps;
+                job._splitSwept = stage > 5 && !job.fullSweeps;
+                switch (stage)
+                {
+                    case 0: job.Begin(); break;
+                    case 1: job.PassRepair(); break;
+                    case 2: job.FlipPass(); break;
+                    case 3: job.PassCollisions(); break;
+                    case 4: job.PassCollapse(); break;
+                    case 5: job.PassSplit(); break;
+                    default: job.End(); break;
+                }
+                outCounts[0] = job._splits; outCounts[1] = job._collapses; outCounts[2] = job._flips;
+                outCounts[3] = job._flipSweeps; outCounts[4] = job._splitSweeps;
+            }
+        }
 
         // ============================================================== execute
         public void Execute()
@@ -165,15 +206,24 @@ namespace PlanetGen.Tectonics.MeshSim
             for (int pass = 0; pass < splitPasses; pass++)
             {
                 int before = _splits;
+                _splitSweeps++;
+                bool full = fullSweeps || !_splitSwept;
+                _splitSwept = true;
                 for (int t = 0; t < tCap; t++)
                 {
                     if (triAlive[t] == 0) continue;
+                    if (!full && (dirty[t] & DirtySplit) == 0) continue;
+                    dirty[t] = (byte)(dirty[t] & ~DirtySplit);
+                    bool keepDirty = false;
                     for (int k = 0; k < 3; k++)
                     {
                         int c = t * 3 + k;
                         if (c > O[c]) continue;
-                        if (EdgeLen2(c) > lmax2) TrySplit(c, 0.5f, true);
+                        // a long edge that could not be split (geometry or capacity) is retried next sweep, as a
+                        // full sweep would: keep its triangle marked
+                        if (EdgeLen2(c) > lmax2 && TrySplit(c, 0.5f, true) < 0) keepDirty = true;
                     }
+                    if (keepDirty && triAlive[t] == 1) dirty[t] = (byte)(dirty[t] | DirtySplit);
                 }
                 int flipsBefore = _flips;
                 FlipPass();
@@ -326,9 +376,14 @@ namespace PlanetGen.Tectonics.MeshSim
             for (int pass = 0; pass < flipPasses; pass++)
             {
                 int before = _flips;
+                _flipSweeps++;
+                bool full = fullSweeps || !_flipSwept;
+                _flipSwept = true;
                 for (int t = 0; t < tCap; t++)
                 {
                     if (triAlive[t] == 0) continue;
+                    if (!full && (dirty[t] & DirtyFlip) == 0) continue;
+                    dirty[t] = (byte)(dirty[t] & ~DirtyFlip);
                     for (int k = 0; k < 3; k++)
                     {
                         int c = t * 3 + k;
@@ -372,6 +427,20 @@ namespace PlanetGen.Tectonics.MeshSim
             Link(c, yBE); Link(o, yDA); Link(n0, n1);
             vc[a] = c; vc[b] = n0; vc[d] = n1; vc[e] = o;
             RefreshArea(a); RefreshArea(b); RefreshArea(d); RefreshArea(e);
+            MarkAround(a); MarkAround(b); MarkAround(d); MarkAround(e);
+        }
+
+        /// <summary>Marks for the next flip and split sweeps every triangle around v and every triangle across its
+        /// outer edges: all edges with v as an endpoint or as the apex on either side.</summary>
+        void MarkAround(int v)
+        {
+            int c0 = vc[v], c = c0, n = 0;
+            do
+            {
+                dirty[c / 3] = DirtyFlip | DirtySplit;
+                dirty[O[c] / 3] = DirtyFlip | DirtySplit;
+                c = Swing(c);
+            } while (c != c0 && ++n < MeshTopo.MaxRing);
         }
 
         // ============================================================== split
@@ -405,6 +474,7 @@ namespace PlanetGen.Tectonics.MeshSim
             Link(t21, yDA); Link(t31, yBE);
             vc[m] = p0; vc[a] = c; vc[b] = n0; vc[d] = n1; vc[e] = o;
             pos[m] = pm;
+            MarkAround(m); MarkAround(a); MarkAround(b); MarkAround(d); MarkAround(e);
 
             bool rift = InitSplitVertex(m, b, d, u, pm, allowRift, out float copyThick);
 
@@ -798,6 +868,13 @@ namespace PlanetGen.Tectonics.MeshSim
 
             pos[b] = np; posTmp[b] = np;
             FreeVertex(d);
+
+            // a and e lose a neighbour; b has a new ring and position; every vertex of b's ring either gained b
+            // (d's old neighbours) or moved relative to it
+            MarkAround(a); MarkAround(e);
+            c0 = vc[b]; cc = c0; n = 0;
+            do { MarkAround(V[MeshTopo.Next(cc)]); cc = Swing(cc); } while (cc != c0 && ++n < MeshTopo.MaxRing);
+            MarkAround(b);
         }
     }
 }
