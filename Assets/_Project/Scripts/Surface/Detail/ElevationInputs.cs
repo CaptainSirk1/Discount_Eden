@@ -41,6 +41,11 @@ namespace PlanetGen.Surface.Detail
         public float4[] ocean;
         /// <summary>Factor applied to the simulation's spreading rates (time calibration, see Build); 1 = none.</summary>
         public float rateScale = 1f;
+        /// <summary>Version 3 (smooth base): per vertex (unit position, base km) and the base's surface gradient (km per
+        /// unit of the unit sphere, tangent; least squares over the neighbours); per triangle its vertices (the
+        /// snapshot's) and the triangle across the edge opposite each vertex (−1 none), for locating warped points.</summary>
+        public float4[] vertBase, baseGrad;
+        public int[] tri, triNb;
 
         public int VertexCount => baseKm.Length;
 
@@ -135,7 +140,52 @@ namespace PlanetGen.Surface.Detail
             var tri = s.triangles; var anyTri = new int[n];
             for (int t = tri.Length / 3 - 1; t >= 0; t--) { anyTri[tri[t * 3]] = t; anyTri[tri[t * 3 + 1]] = t; anyTri[tri[t * 3 + 2]] = t; }
             for (int i = 0; i < n; i++) inp.vertexProfileKm[i] = ElevationV2.ProfilesKm(pos[i], inp, anyTri[i], 0f, Rk, out _, out _);
+            BuildSmoothBase(s, adj, inp);
             return inp;
+        }
+
+        /// <summary>Version 3 inputs: vertex gradients of the base and triangle neighbours (ElevationV3).</summary>
+        static void BuildSmoothBase(GeologicalSnapshot s, MeshAdjacency adj, ElevationInputs inp)
+        {
+            int n = s.VertexCount; var pos = s.position; var e = inp.baseKm;
+            inp.vertBase = new float4[n]; inp.baseGrad = new float4[n];
+            for (int i = 0; i < n; i++)
+            {
+                float3 p = pos[i];
+                inp.vertBase[i] = new float4(p, e[i]);
+                // tangent basis
+                float3 t1 = math.normalize(math.cross(math.abs(p.y) < 0.9f ? new float3(0f, 1f, 0f) : new float3(1f, 0f, 0f), p));
+                float3 t2 = math.cross(p, t1);
+                double sxx = 0, sxy = 0, syy = 0, bx = 0, by = 0;
+                for (int k = adj.start[i]; k < adj.start[i + 1]; k++)
+                {
+                    int j = adj.nb[k];
+                    float3 dp = pos[j] - p;
+                    double x = math.dot(dp, t1), y = math.dot(dp, t2), dh = e[j] - e[i];
+                    double wgt = 1.0 / math.max(x * x + y * y, 1e-12);   // nearer neighbours count more
+                    sxx += wgt * x * x; sxy += wgt * x * y; syy += wgt * y * y; bx += wgt * x * dh; by += wgt * y * dh;
+                }
+                double det = sxx * syy - sxy * sxy;
+                float gx = 0f, gy = 0f;
+                if (det > 1e-20) { gx = (float)((syy * bx - sxy * by) / det); gy = (float)((sxx * by - sxy * bx) / det); }
+                inp.baseGrad[i] = new float4(gx * t1 + gy * t2, 0f);
+            }
+            var T = s.triangles; int nt = T.Length / 3;
+            inp.tri = (int[])T.Clone();
+            inp.triNb = new int[nt * 3];
+            var edge = new System.Collections.Generic.Dictionary<long, int>(nt * 3);
+            for (int t = 0; t < nt; t++)
+                for (int k = 0; k < 3; k++)
+                {
+                    int a = T[t * 3 + (k + 1) % 3], b = T[t * 3 + (k + 2) % 3];   // edge opposite vertex k
+                    edge[(long)a * n + b] = t * 3 + k;
+                }
+            for (int t = 0; t < nt; t++)
+                for (int k = 0; k < 3; k++)
+                {
+                    int a = T[t * 3 + (k + 1) % 3], b = T[t * 3 + (k + 2) % 3];
+                    inp.triNb[t * 3 + k] = edge.TryGetValue((long)b * n + a, out int o) ? o / 3 : -1;
+                }
         }
 
         static void BuildSegments(TerrainDescriptors d, float3[] pos, MeshAdjacency adj, GeologySampler geo, float Rk, ElevationInputs inp)

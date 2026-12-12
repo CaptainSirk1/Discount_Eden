@@ -591,6 +591,9 @@ namespace PlanetGen.Surface
                             ElevVersionId = Shader.PropertyToID("_ElevVersion"), EvRadiusId = Shader.PropertyToID("_EvRadiusKm"),
                             EvSegAId = Shader.PropertyToID("_EvSegA"), EvSegBId = Shader.PropertyToID("_EvSegB"),
                             EvTriStartId = Shader.PropertyToID("_EvTriStart"), EvTriSegId = Shader.PropertyToID("_EvTriSeg"),
+                            EvVertBaseId = Shader.PropertyToID("_EvVertBase"), EvBaseGradId = Shader.PropertyToID("_EvBaseGrad"),
+                            EvTriId = Shader.PropertyToID("_EvTri"), EvTriNbId = Shader.PropertyToID("_EvTriNb"),
+                            NvColorId = Shader.PropertyToID("_NvColor"), BaseSlopeScaleId = Shader.PropertyToID("_BaseSlopeScale"),
                             DetailReliefId = Shader.PropertyToID("_DetailRelief"),
                             DetailAlbedoId = Shader.PropertyToID("_DetailAlbedo"), BumpScaleId = Shader.PropertyToID("_BumpScale"),
                             CrackFreqId = Shader.PropertyToID("_CrackFreq"), MagmaDetailId = Shader.PropertyToID("_MagmaDetail"),
@@ -908,11 +911,17 @@ namespace PlanetGen.Surface
                 ReleaseFeatureBuffers();
                 _evSegA = Buffer(v2.segA, 16); _evSegB = Buffer(v2.segB, 16);
                 _evTriStart = Buffer(v2.triStart, 4); _evTriSeg = Buffer(v2.triSeg, 4);
+                _evVertBase = Buffer(v2.vertBase, 16); _evBaseGrad = Buffer(v2.baseGrad, 16);
+                _evTri = Buffer(v2.tri, 4); _evTriNb = Buffer(v2.triNb, 4);
                 _evInputs = v2;
             }
+            // version 3 reads the rock colour per pixel at the warped position
+            if (_nvColor == null || _nvColor.count != n + 1) { _nvColor?.Release(); _nvColor = new ComputeBuffer(n + 1, 4); }
+            _nvColor.SetData(_colors, 0, 0, n + 1);
         }
 
         ComputeBuffer _evSegA, _evSegB, _evTriStart, _evTriSeg, _evDummy4, _evDummy16;
+        ComputeBuffer _evVertBase, _evBaseGrad, _evTri, _evTriNb, _nvColor;
         [System.NonSerialized] Detail.ElevationInputs _evInputs;
 
         static ComputeBuffer Buffer<T>(T[] data, int stride) where T : struct
@@ -925,7 +934,9 @@ namespace PlanetGen.Surface
         void ReleaseFeatureBuffers()
         {
             _evSegA?.Release(); _evSegB?.Release(); _evTriStart?.Release(); _evTriSeg?.Release();
+            _evVertBase?.Release(); _evBaseGrad?.Release(); _evTri?.Release(); _evTriNb?.Release(); _nvColor?.Release();
             _evSegA = _evSegB = _evTriStart = _evTriSeg = null; _evInputs = null;
+            _evVertBase = _evBaseGrad = _evTri = _evTriNb = _nvColor = null;
         }
 
         void BindFeatureBuffers(Material mat)
@@ -937,6 +948,12 @@ namespace PlanetGen.Surface
             mat.SetBuffer(EvSegBId, on ? _evSegB : _evDummy16);
             mat.SetBuffer(EvTriStartId, on ? _evTriStart : _evDummy4);
             mat.SetBuffer(EvTriSegId, on ? _evTriSeg : _evDummy4);
+            bool v3 = on && _evVertBase != null && _nvColor != null;
+            mat.SetBuffer(EvVertBaseId, v3 ? _evVertBase : _evDummy16);
+            mat.SetBuffer(EvBaseGradId, v3 ? _evBaseGrad : _evDummy16);
+            mat.SetBuffer(EvTriId, v3 ? _evTri : _evDummy4);
+            mat.SetBuffer(EvTriNbId, v3 ? _evTriNb : _evDummy4);
+            mat.SetBuffer(NvColorId, v3 ? _nvColor : _evDummy4);
         }
 
         void DestroyView()
@@ -997,12 +1014,13 @@ namespace PlanetGen.Surface
             mat.SetFloat(DetailFreqId, (float)ElevationFunction.Frequency(_matPhysRadiusKm, terrain.detailWavelengthKm));
             mat.SetFloat(DetailOctavesId, detailOctaves);
             mat.SetFloat(DetailReliefId, terrain.detailReliefKm);
-            mat.SetFloat(ElevVersionId, _matV2 ? 2f : 1f);
+            mat.SetFloat(ElevVersionId, _matV2 ? math.max(Terrain.version, 2) : 1f);
             mat.SetFloat(EvRadiusId, _matPhysRadiusKm);
             BindFeatureBuffers(mat);
             mat.SetFloat(DetailAlbedoId, natural ? detailAlbedo : 0f);
             // km of elevation → world units of the exaggerated relief (same scaling as SurfaceNormalsJob)
             mat.SetFloat(BumpScaleId, _matPreviewRadius * (_matV2 ? detailExaggeration : reliefExaggeration) / Mathf.Max(_matPhysRadiusKm, 1e-3f));
+            mat.SetFloat(BaseSlopeScaleId, reliefExaggeration / Mathf.Max(_matPhysRadiusKm, 1e-3f));
             mat.SetFloat(CrackFreqId, _matPhysRadiusKm / Mathf.Max(magmaCrackCellKm, 1f));
             mat.SetFloat(MagmaDetailId, magmaDetail);
             mat.SetFloat(SeamId, natural && crackPersistence > 0f ? 1f : 0f);

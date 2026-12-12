@@ -62,6 +62,22 @@ namespace PlanetGen.Surface
             return math.lerp(math.lerp(x00, x10, u.y), math.lerp(x01, x11, u.y), u.z);
         }
 
+        static float3 Corner3(int3 c, uint salt) => (float3)(Pcg3d((uint3)c + salt) >> 8) * (2f / 16777216f) - 1f;
+
+        /// <summary>Three independent value noises in [−1, 1] from one lattice (the three hash outputs per corner):
+        /// a third of the cost of three <see cref="Value(float3, uint)"/> calls.</summary>
+        public static float3 Value3(float3 p, uint salt)
+        {
+            float3 i = math.floor(p), f = p - i;
+            int3 c = (int3)i;
+            float3 u = f * f * f * (f * (f * 6f - 15f) + 10f);
+            float3 x00 = math.lerp(Corner3(c, salt), Corner3(c + new int3(1, 0, 0), salt), u.x);
+            float3 x10 = math.lerp(Corner3(c + new int3(0, 1, 0), salt), Corner3(c + new int3(1, 1, 0), salt), u.x);
+            float3 x01 = math.lerp(Corner3(c + new int3(0, 0, 1), salt), Corner3(c + new int3(1, 0, 1), salt), u.x);
+            float3 x11 = math.lerp(Corner3(c + new int3(0, 1, 1), salt), Corner3(c + new int3(1, 1, 1), salt), u.x);
+            return math.lerp(math.lerp(x00, x10, u.y), math.lerp(x01, x11, u.y), u.z);
+        }
+
         /// <summary>Fractal sum of <paramref name="octaves"/> value-noise octaves, normalised by the total amplitude.</summary>
         public static float Fbm(float3 p, int octaves, uint salt)
         {

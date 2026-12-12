@@ -72,6 +72,8 @@ Shader "PlanetGen/SurfaceNatural"
             // detail
             float _ElevVersion, _EvRadiusKm;
             float _DetailFreq, _DetailOctaves, _DetailRelief, _DetailAlbedo, _BumpScale, _CrackFreq, _MagmaDetail, _Seams;
+            float _BaseSlopeScale;                // version 3: relief exaggeration / planet radius km (slope of the base)
+            StructuredBuffer<uint> _NvColor;      // version 3: per-vertex rock colour (Color32, sRGB), read at the warped position
             // ocean mist
             float _Mist, _SteamSea, _MistLevel, _MistFreq, _MistPhase;
 
@@ -197,7 +199,30 @@ Shader "PlanetGen/SurfaceNatural"
                     relief = SD_FbmAdditive(mc * _DetailFreq, oct, 0u, fw * _DetailFreq);
                     detailKm = _DetailRelief * relief;
                 }
-                float hKm = i.detail.w + detailKm;
+                // version 3: the smooth base at a warped position (ElevationV3), and the rock colour read there too,
+                // so neither shows the triangles; lighting from the gradient of base + detail
+                float baseKm = i.detail.w;
+                float4 rockIn = i.albedo;
+                float3 nIn = n;
+                [branch] if (_ElevVersion >= 3.0)
+                {
+                    uint tw; float3 ww;
+                    baseKm = EV3_BaseKm(pd, prim, _EvRadiusKm, tw, ww);
+                    uint ca = _NvColor[_EvTri[tw * 3]], cb = _NvColor[_EvTri[tw * 3 + 1]], cc = _NvColor[_EvTri[tw * 3 + 2]];
+                    float4 col = ww.x * float4(ca & 255u, (ca >> 8) & 255u, (ca >> 16) & 255u, ca >> 24)
+                               + ww.y * float4(cb & 255u, (cb >> 8) & 255u, (cb >> 16) & 255u, cb >> 24)
+                               + ww.z * float4(cc & 255u, (cc >> 8) & 255u, (cc >> 16) & 255u, cc >> 24);
+                    rockIn = col / 255.0;
+                    #if !defined(UNITY_COLORSPACE_GAMMA)
+                    rockIn.rgb = GammaToLinearSpace(rockIn.rgb);
+                    #endif
+                    // smooth relief normal: the blended vertex gradients, exaggerated as the vertex normals are
+                    float3 g = EV3_SmoothGradient(tw, ww);
+                    float3 gw = mul((float3x3)unity_ObjectToWorld, g);
+                    gw -= s * dot(gw, s);
+                    nIn = normalize(s - gw * _BaseSlopeScale);
+                }
+                float hKm = baseKm + detailKm;
 
                 // ---- water per pixel (antialiased shoreline)
                 float dKm = _SeaLevel - hKm;
@@ -205,12 +230,12 @@ Shader "PlanetGen/SurfaceNatural"
 
                 // ---- land: albedo texture and bump
                 float tex = SD_Fbm(mc * (_DetailFreq * 4.0), 3, 101u, fw * _DetailFreq * 4.0);
-                float3 rock = i.albedo.rgb * exp(_DetailAlbedo * 2.0 * tex);
+                float3 rock = rockIn.rgb * exp(_DetailAlbedo * 2.0 * tex);
 
                 // ---- primordial crack pattern (chilled magma skin): glowing while hot, dark glassy seams afterwards
                 float3 E = i.emission.rgb;
                 float molten = i.emission.w;
-                float primordial = i.albedo.a * _Seams;               // per-vertex persistence (colour alpha)
+                float primordial = rockIn.a * _Seams;                 // per-vertex persistence (colour alpha)
                 bool glowing = _MagmaDetail > 0.0 && max(E.r, max(E.g, E.b)) > 1e-5;
                 float3 crackPos = mc * _CrackFreq + 0.35 * float3(relief, tex, relief * tex);   // slight warp
                 float xCells = fw * _CrackFreq;                       // crack cells per pixel
@@ -226,7 +251,7 @@ Shader "PlanetGen/SurfaceNatural"
                 // seams (after the glow): the final, narrow cracks as dark glass; plates mottled by the roughness
                 float seam = CrackMask(crackD, CrackWMin, xCells);
                 rock *= (1.0 - 0.85 * primordial * seam) * (1.0 - 0.3 * primordial * saturate(0.5 + rough));
-                float3 nl = BumpNormal(n, i.wpos, _BumpScale * detailKm);
+                float3 nl = BumpNormal(nIn, i.wpos, _BumpScale * detailKm);
 
                 float3 water;
                 if (_Frozen > 0.5) water = _SeaIce.rgb;

@@ -181,6 +181,35 @@ namespace PlanetGen.Surface.EditorTools
                 cs.SetFloat("_Freq", freq); cs.SetFloat("_Relief", terrain.detailReliefKm);
                 cs.SetFloat("_RadiusKm", (float)fn.RadiusKm); cs.SetInt("_Count", count);
                 var gpu = new float[count];
+                if (terrain.version >= 3)
+                {
+                    // version 3: the smooth, warped base on the GPU replaces the linear base in the sums below
+                    int kb = cs.FindKernel("EvalBaseV3");
+                    var v3 = new[] { new ComputeBuffer(I.vertBase.Length, 16), new ComputeBuffer(I.baseGrad.Length, 16),
+                                     new ComputeBuffer(I.tri.Length, 4), new ComputeBuffer(I.triNb.Length, 4) };
+                    try
+                    {
+                        v3[0].SetData(I.vertBase); v3[1].SetData(I.baseGrad); v3[2].SetData(I.tri); v3[3].SetData(I.triNb);
+                        cs.SetBuffer(kb, "_EvVertBase", v3[0]); cs.SetBuffer(kb, "_EvBaseGrad", v3[1]);
+                        cs.SetBuffer(kb, "_EvTri", v3[2]); cs.SetBuffer(kb, "_EvTriNb", v3[3]);
+                        cs.SetBuffer(kb, "_Points", bufs[0]); cs.SetBuffer(kb, "_Out", bufs[1]); cs.SetBuffer(kb, "_Tri", bufs[2]);
+                        cs.Dispatch(kb, (count + 63) / 64, 1, 1);
+                        bufs[1].GetData(gpu);
+                    }
+                    finally { foreach (var b in v3) b.Release(); }
+                    double maxB = 0, maxLin = 0; int worst = 0;
+                    for (int i = 0; i < count; i++)
+                    {
+                        float cpuB = ElevationV3.BaseKm(dir[i], (int)tri[i], I, (float)fn.RadiusKm, out _, out _);
+                        double dB = math.abs(cpuB - gpu[i]) * 1000.0;
+                        if (dB > maxB) { maxB = dB; worst = i; }
+                        maxLin = math.max(maxLin, math.abs(cpuB - baseKm[i]));
+                        baseKm[i] = gpu[i];
+                    }
+                    ElevationV3.BaseKm(dir[worst], (int)tri[worst], I, (float)fn.RadiusKm, out int tw, out float3 ww);
+                    sb.AppendLine($"Version 3 smooth base: GPU vs CPU max {maxB:G3} m (point {worst}, start triangle {tri[worst]}, " +
+                                  $"CPU reached {tw} at weights {ww}); differs from the linear base by up to {maxLin:0.00} km.");
+                }
                 double sea = env.SeaLevelKm;
                 sb.AppendLine("octaves | GPU vs CPU: max / rms (m) | land/water differences");
                 foreach (int oct in new[] { viewOctaves, 12, 16 })

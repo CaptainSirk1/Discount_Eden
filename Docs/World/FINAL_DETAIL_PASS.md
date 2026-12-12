@@ -109,6 +109,57 @@ wavelength 1500 km; 100,000 random points):
 - **Not verified:** the inspector note (the window capture failed), and a before/after render of the Natural view
   for the under-1% relief change.
 
+### 3.2 Version 3: smooth, warped base (Experimental, 2026-12-11)
+
+**Problem.** From orbit, coastlines and shading followed the mesh's triangles: the base was interpolated linearly
+inside each ~150 km triangle, so land showed straight coast segments and faceted, contour-like shading.
+
+**Decided** (user, 2026-12-11): fix it per pixel, without raising the mesh resolution (option E, revisit only if
+still needed) and without a baked planet texture (option D, see below). Two parts, applied to new planets only:
+- **A. Smooth blending.** Each vertex gets a surface gradient of the base (weighted least squares over its
+  neighbours, weight 1/distance², in a tangent basis). Inside a triangle the base is
+  `Σ wₖ hₖ + 0.75 · Σ wₖ gₖ·(q − pₖ)`: the linear blend plus each vertex's own tangent plane, blended by the same
+  weights. It is continuous across edges (C0), so there are no seams.
+- **B. Boundary wobble.** The base is looked up at a warped position `q`: the point moved by two octaves of vector
+  noise (400 km wavelength, at most ~60 km measured), so mesh boundaries wiggle instead of running straight. `q` is
+  located by walking from the drawn triangle across neighbours (`triNb`, the triangle across the edge opposite each
+  vertex) at most 12 steps; a point within 1e-5 (relative) of an edge counts as inside, and the weights are always
+  recomputed for the triangle returned.
+- **Lighting** uses the vertex gradients blended at `q` (continuous), not the derivative of the base (only C0, which
+  showed creases at edges). **Rock colour** is read per pixel at `q` too, so colour boundaries wobble with the relief.
+
+**Code:** `ElevationV3` in `ElevationFunction.cs` (CPU) and `EV3_*` in `ElevationV2.hlsl` (GPU), same arithmetic;
+`ElevationInputs.BuildSmoothBase` (vertex base and gradient, triangles, neighbours); `SurfaceDetail.Value3` /
+`SD_Value3` (three noise components from one lattice). `ElevationFunction.Version` is 3, saved in `terrain.json`;
+worlds saved with 1 or 2 keep their version and look as they did. The agreement test compares the version 3 base on
+GPU and CPU (`EvalBaseV3`).
+
+**Verified** (2026-12-11; "Planet 62523 at 2625 Myr", 23,496 vertices, with version 3 switched on in memory;
+20,000 random points):
+- Compiles; the view shader and the compute shader compile with no messages.
+- **Version 3 base, GPU vs CPU:** max 0.17 m. The first run showed 141 m at one point lying on a triangle edge: the
+  walk bounced across the edge until it ran out of steps and returned the weights of the previous triangle. Fixed by
+  the edge tolerance and recomputing the weights (both sides).
+- **Whole function (base + features + grain detail):** max 33.8 m / rms 0.24 m, 0 land/water differences: the same
+  as version 2 alone on this planet (the 33.8 m outlier is version 2's). View vs ground: max 7 m.
+- **Smoothness:** the base differs from the linear base by up to 3 km. Renders show curved coastlines and smooth
+  shading where version 2 showed triangle facets.
+- **Cost:** the view's frame time at 1920×1080 showed no measurable difference from version 2 (18.6 vs 17.9 ms and
+  24.9 vs 23.9 ms in two runs). CPU `ElevationKm` ~89 µs per evaluation (managed, single thread).
+
+**Known limitations:**
+- **Remaining angular patterns on land come from version 2's grain detail noise** (the stretched, oriented noise):
+  they mostly disappear with detail octaves at 0. The grain inputs are still interpolated linearly at the drawn
+  point. **Open:** read them at `q` as well, or rework the stretched noise.
+- Not checked on a fresh Proceed (no new planet was generated); tested by switching a saved planet to version 3 in
+  memory.
+
+**Why not a baked texture (D), for now.** A texture re-rendered when the planet changes would be a cache, which fits a
+dynamic planet, and could be redrawn on the GPU in under a second. It only pays off once the per-pixel work becomes
+expensive (for example erosion or river detail finer than the mesh); today the per-pixel version 3 base costs no
+more than version 2. It would also cost 24–100 MB of memory and fix a resolution limit. **Open:** revisit with
+hydrology and erosion detail.
+
 ## 4. Outputs
 
 Proposed. Stored in a new world file, `detail.bin`, in the same sectioned container as `geology.bin`

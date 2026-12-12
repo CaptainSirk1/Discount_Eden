@@ -168,4 +168,70 @@ float EV_HeightAboveBaseKm(float3 p, float3 pf, float4 g0, float4 g1, float4 oc,
     return prof + corr + cont;
 }
 
+
+// ---- version 3: the smooth, warped base (ElevationV3 in ElevationFunction.cs; identical, float)
+#define EV3_WARP_KM 50.0
+#define EV3_WARP_WAVELENGTH 400.0
+#define EV3_BLEND 0.75
+#define EV3_WARP_SALT 60u
+#define EV3_MAX_WALK 12
+#define EV3_EDGE_TOLERANCE 1e-5   // ElevationV3.EdgeTolerance
+StructuredBuffer<float4> _EvVertBase, _EvBaseGrad;   // per vertex: (unit position, base km), (surface gradient, 0)
+StructuredBuffer<int> _EvTri, _EvTriNb;              // per triangle: 3 vertices; neighbour across the edge opposite each
+
+float3 EV3_Warp(float3 p, float radiusKm)
+{
+    float3 f = p * (radiusKm / EV3_WARP_WAVELENGTH);
+    float3 v = SD_Value3(f, EV3_WARP_SALT) + 0.5 * SD_Value3(2.0 * f, EV3_WARP_SALT + 1u);
+    v -= p * dot(v, p);
+    return normalize(p + v * (EV3_WARP_KM / (1.5 * radiusKm)));
+}
+
+float3 EV3_Weights(float3 q, float3 a, float3 b, float3 c)
+{
+    return float3(dot(q, cross(b, c)), dot(q, cross(c, a)), dot(q, cross(a, b)));
+}
+
+uint EV3_Locate(float3 q, uint t, out float3 w)
+{
+    [loop] for (int step = 0; step < EV3_MAX_WALK; step++)
+    {
+        w = EV3_Weights(q, _EvVertBase[_EvTri[t * 3]].xyz, _EvVertBase[_EvTri[t * 3 + 1]].xyz, _EvVertBase[_EvTri[t * 3 + 2]].xyz);
+        float m = min(w.x, min(w.y, w.z));
+        if (m >= -EV3_EDGE_TOLERANCE * (w.x + w.y + w.z)) break;
+        int k = w.x == m ? 0 : (w.y == m ? 1 : 2);
+        int nb = _EvTriNb[t * 3 + k];
+        if (nb < 0) break;
+        t = (uint)nb;
+    }
+    // the weights always belong to the triangle returned (a walk that runs out of steps has just moved on)
+    w = EV3_Weights(q, _EvVertBase[_EvTri[t * 3]].xyz, _EvVertBase[_EvTri[t * 3 + 1]].xyz, _EvVertBase[_EvTri[t * 3 + 2]].xyz);
+    w = max(w, 0.0);
+    float sum = w.x + w.y + w.z;
+    w = sum > 0.0 ? w / sum : float3(1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0);
+    return t;
+}
+
+// The smooth base at unit direction p, the search starting at triangle t (the one drawn); also the triangle and weights
+// at the warped position.
+float EV3_BaseKm(float3 p, uint t, float radiusKm, out uint triW, out float3 w)
+{
+    float3 q = EV3_Warp(p, radiusKm);
+    triW = EV3_Locate(q, t, w);
+    int ia = _EvTri[triW * 3], ib = _EvTri[triW * 3 + 1], ic = _EvTri[triW * 3 + 2];
+    float4 a = _EvVertBase[ia], b = _EvVertBase[ib], c = _EvVertBase[ic];
+    float lin = w.x * a.w + w.y * b.w + w.z * c.w;
+    float grad = w.x * dot(_EvBaseGrad[ia].xyz, q - a.xyz) + w.y * dot(_EvBaseGrad[ib].xyz, q - b.xyz)
+               + w.z * dot(_EvBaseGrad[ic].xyz, q - c.xyz);
+    return lin + EV3_BLEND * grad;
+}
+
+// The vertex gradients blended at the warped position (planet frame, km per unit of the unit sphere): continuous
+// across triangles, unlike the derivative of the base itself, so lighting from it shows no creases. View only.
+float3 EV3_SmoothGradient(uint triW, float3 w)
+{
+    return w.x * _EvBaseGrad[_EvTri[triW * 3]].xyz + w.y * _EvBaseGrad[_EvTri[triW * 3 + 1]].xyz
+         + w.z * _EvBaseGrad[_EvTri[triW * 3 + 2]].xyz;
+}
+
 #endif

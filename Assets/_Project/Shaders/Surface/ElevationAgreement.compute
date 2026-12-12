@@ -2,8 +2,10 @@
 // GPU float vs the CPU ElevationFunction.
 //   Eval:   version 1 relief noise (SD_FbmAdditive, no footprint fade) at material coordinates.
 //   EvalV2: version 2 height above the interpolated base: feature profiles (per triangle) + grain detail, no footprint.
+//   EvalBaseV3: version 3 smooth, warped base (EV3_BaseKm), the search starting at the containing triangle.
 #pragma kernel Eval
 #pragma kernel EvalV2
+#pragma kernel EvalBaseV3
 #include "ElevationV2.hlsl"
 
 StructuredBuffer<float3> _Points;    // Eval: unit material coordinates; EvalV2: unit directions
@@ -28,4 +30,12 @@ void EvalV2(uint3 id : SV_DispatchThreadID)
     float3 p = _Points[id.x];
     _Out[id.x] = EV_HeightAboveBaseKm(p, p * _Freq, _G0[id.x], _G1[id.x], _Oc[id.x], _Tri[id.x], _Octaves, _Relief,
                                       _RadiusKm, 0.0, 0.0);
+}
+
+[numthreads(64, 1, 1)]
+void EvalBaseV3(uint3 id : SV_DispatchThreadID)
+{
+    if ((int)id.x >= _Count) return;
+    uint tw; float3 w;
+    _Out[id.x] = EV3_BaseKm(_Points[id.x], _Tri[id.x], _RadiusKm, tw, w);
 }

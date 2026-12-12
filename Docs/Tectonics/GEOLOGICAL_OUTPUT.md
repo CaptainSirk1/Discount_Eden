@@ -213,7 +213,7 @@ Still **Open**: what the detailing pass produces and saves.
   - `detail.bin` (added 2026-12-11, Experimental): the final detailing pass's terrain descriptors, fitted plates and feature polylines, and (contract 0.4.0) the formation climate (yearly mean, warmest and coldest month, seasonal precipitation, wind, ice), in the same
     section container (`SectionWriter`, magic `DEDETAIL`). See `Docs/World/FINAL_DETAIL_PASS.md` §4.2.1–4.2.2.
   - `terrain.json` (added 2026-12-11): the Surface system's terrain settings (`TerrainSettings`), which fix the shared
-    elevation function and so the coastlines; its version selects the function (2 since 2026-12-11, needs detail.bin). See `Docs/World/FINAL_DETAIL_PASS.md` §3.1, §4.2.3.
+    elevation function and so the coastlines; its version selects the function (2 since 2026-12-11, needs detail.bin; 3 for planets finalised after 2026-12-11, smooth warped base, needs detail.bin). See `Docs/World/FINAL_DETAIL_PASS.md` §3.1, §3.2, §4.2.3.
   - Later systems (player modifications and so on) add their own files, so frequent saves never rewrite the geology.
 - `geology.bin`: magic `DEGEOLOG`, format version, a table of contents (name, element type, count, offset, stored
   and raw length, CRC-32), then the sections, each Deflate-compressed (`System.IO.Compression`). Sections:

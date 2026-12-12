@@ -54,8 +54,9 @@ namespace PlanetGen.Surface
     public sealed class ElevationFunction
     {
         /// <summary>1: base + additive relief detail (2026-12-11). 2: smoothed ocean base, feature profiles, grain-
-        /// aligned detail scaled by the relief amplitude (2026-12-11).</summary>
-        public const int Version = 2;
+        /// aligned detail scaled by the relief amplitude (2026-12-11). 3: the base blended smoothly inside each triangle
+        /// from the vertex gradients, at a gently warped position (ElevationV3, 2026-12-11).</summary>
+        public const int Version = 3;
 
         /// <summary>Most octaves the CPU function evaluates: the lattice index stays within int range for planetary
         /// frequencies, and at 1500 km × 2^-27 the finest wavelength is ~1 cm.</summary>
@@ -154,7 +155,8 @@ namespace PlanetGen.Surface
             if (Inputs == null) return BaseKm(t, w) + DetailKm(MaterialCoord(t, w), octaves);
             Interpolate(t, w, out var g0, out var g1, out var oc);
             double3 d = math.normalize(direction);
-            return BaseKm(t, w) + ElevationV2.HeightAboveBaseKm((float3)d, d * _frequency, g0, g1, oc, Inputs, t,
+            double baseKm = Settings.version >= 3 ? ElevationV3.BaseKm((float3)d, t, Inputs, (float)RadiusKm, out _, out _) : BaseKm(t, w);
+            return baseKm + ElevationV2.HeightAboveBaseKm((float3)d, d * _frequency, g0, g1, oc, Inputs, t,
                        math.clamp(octaves, 0, MaxOctaves), Settings.detailReliefKm, (float)RadiusKm);
         }
 
@@ -395,6 +397,80 @@ namespace PlanetGen.Surface
                 n2 += w * w;
             }
             return sum / math.max(math.sqrt(n2), 0.05);
+        }
+    }
+}
+
+namespace PlanetGen.Surface
+{
+    /// <summary>
+    /// The version 3 base of the elevation function (FINAL_DETAIL_PASS.md §3.2, Experimental). Must stay identical to
+    /// Shaders/Surface/ElevationV2.hlsl (EV_BaseV3). Everything else is version 2.
+    ///
+    ///   q    = the direction p moved along the surface by a smooth noise field (WarpKm, ~WarpWavelengthKm): straight
+    ///          triangle edges no longer show as straight boundaries;
+    ///   base = Σ w_k·h_k + Blend·Σ w_k·(g_k · (q − p_k)), w the gnomonic barycentric weights of q in the triangle
+    ///          containing it, h_k and g_k the vertex base and its surface gradient. Equal to h_k at a vertex, and
+    ///          along an edge it uses only that edge's two vertices, so it is continuous across triangles; the
+    ///          gradient terms round off the facets, the straight contour segments and the "pyramids" of linear
+    ///          interpolation.
+    /// Float throughout (as the shader).
+    /// </summary>
+    public static class ElevationV3
+    {
+        public const float WarpKm = 50f, WarpWavelengthKm = 400f, Blend = 0.75f;
+        public const uint WarpSalt = 60u;   // the second octave 61 (SurfaceDetail.Value3: three components per lattice)
+        public const int MaxWalk = 12;
+        /// <summary>A point this close outside an edge (relative to the sum of its weights) counts as inside, so the
+        /// walk doesn't bounce across an edge the point lies on.</summary>
+        public const float EdgeTolerance = 1e-5f;
+
+        public static float3 Warp(float3 p, float radiusKm)
+        {
+            float3 f = p * (radiusKm / WarpWavelengthKm);
+            float3 v = SurfaceDetail.Value3(f, WarpSalt) + 0.5f * SurfaceDetail.Value3(2f * f, WarpSalt + 1u);
+            v -= p * math.dot(v, p);
+            return math.normalize(p + v * (WarpKm / (1.5f * radiusKm)));
+        }
+
+        static float3 Weights(float3 q, float3 a, float3 b, float3 c)
+            => new float3(math.dot(q, math.cross(b, c)), math.dot(q, math.cross(c, a)), math.dot(q, math.cross(a, b)));
+
+        /// <summary>Walks from triangle t to the one containing q; returns it and q's weights there (clamped, summing
+        /// to 1).</summary>
+        public static int Locate(float3 q, int t, ElevationInputs I, out float3 w)
+        {
+            var T = I.tri; var V = I.vertBase;
+            for (int step = 0; step < MaxWalk; step++)
+            {
+                w = Weights(q, V[T[t * 3]].xyz, V[T[t * 3 + 1]].xyz, V[T[t * 3 + 2]].xyz);
+                float m = math.cmin(w);
+                if (m >= -EdgeTolerance * math.csum(w)) break;
+                int k = w.x == m ? 0 : w.y == m ? 1 : 2;
+                int nb = I.triNb[t * 3 + k];
+                if (nb < 0) break;
+                t = nb;
+            }
+            // the weights always belong to the triangle returned (a walk that runs out of steps has just moved on)
+            w = Weights(q, V[T[t * 3]].xyz, V[T[t * 3 + 1]].xyz, V[T[t * 3 + 2]].xyz);
+            w = math.max(w, 0f);
+            float sum = math.csum(w);
+            w = sum > 0f ? w / sum : new float3(1f / 3f);
+            return t;
+        }
+
+        /// <summary>The smooth base at direction p (unit), starting the search from triangle t (the one containing p);
+        /// also the triangle and weights at the warped position (for other per-vertex fields, e.g. the view's colour).</summary>
+        public static float BaseKm(float3 p, int t, ElevationInputs I, float radiusKm, out int triW, out float3 w)
+        {
+            float3 q = Warp(p, radiusKm);
+            triW = Locate(q, t, I, out w);
+            var T = I.tri; var V = I.vertBase; var G = I.baseGrad;
+            float4 a = V[T[triW * 3]], b = V[T[triW * 3 + 1]], c = V[T[triW * 3 + 2]];
+            float lin = w.x * a.w + w.y * b.w + w.z * c.w;
+            float grad = w.x * math.dot(G[T[triW * 3]].xyz, q - a.xyz) + w.y * math.dot(G[T[triW * 3 + 1]].xyz, q - b.xyz)
+                       + w.z * math.dot(G[T[triW * 3 + 2]].xyz, q - c.xyz);
+            return lin + Blend * grad;
         }
     }
 }

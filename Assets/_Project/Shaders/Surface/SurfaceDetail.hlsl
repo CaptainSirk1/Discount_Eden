@@ -29,6 +29,21 @@ float SD_Value(float3 p, uint salt)
     return lerp(lerp(x00, x10, u.y), lerp(x01, x11, u.y), u.z);
 }
 
+float3 SD_Corner3(int3 c, uint salt) { return float3(SD_Pcg3d(asuint(c) + salt) >> 8) * (2.0 / 16777216.0) - 1.0; }
+
+// Three independent value noises from one lattice (SurfaceDetail.Value3)
+float3 SD_Value3(float3 p, uint salt)
+{
+    float3 i = floor(p), f = p - i;
+    float3 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+    int3 c = int3(i);
+    float3 x00 = lerp(SD_Corner3(c, salt),              SD_Corner3(c + int3(1, 0, 0), salt), u.x);
+    float3 x10 = lerp(SD_Corner3(c + int3(0, 1, 0), salt), SD_Corner3(c + int3(1, 1, 0), salt), u.x);
+    float3 x01 = lerp(SD_Corner3(c + int3(0, 0, 1), salt), SD_Corner3(c + int3(1, 0, 1), salt), u.x);
+    float3 x11 = lerp(SD_Corner3(c + int3(0, 1, 1), salt), SD_Corner3(c + int3(1, 1, 1), salt), u.x);
+    return lerp(lerp(x00, x10, u.y), lerp(x01, x11, u.y), u.z);
+}
+
 // footprint: size of a pixel in units of the base lattice (octave o has 2^o times that). Octaves are faded out
 // between 0.25 and 0.5 cycles per pixel; the normalisation keeps all octaves, so faded detail tends to the mean (0).
 float SD_Fbm(float3 p, int octaves, uint salt, float footprint)
