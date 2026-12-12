@@ -184,7 +184,7 @@ namespace PlanetGen.Tectonics.MeshSim.EditorTools
                 EditorGUILayout.PropertyField(serializedObject.FindProperty(nameof(PlanetTectonicsMesh.displaySpinTurnsPerSecond)),
                     new GUIContent("View: spin",
                         "How fast the drawn planet turns, in turns per second of real time (also while paused, at any " +
-                        "playback speed). Purely visual: not the physical day length (Planet Environment) and never read " +
+                        "playback speed). About the tilted spin axis; purely visual. Changing the day length (Planet Environment) sets it to match at the weather clock; never read " +
                         "by the simulation. 0 = no spin."), GUILayout.MinWidth(160));
                 EditorGUIUtility.labelWidth = lw;
                 serializedObject.ApplyModifiedProperties();

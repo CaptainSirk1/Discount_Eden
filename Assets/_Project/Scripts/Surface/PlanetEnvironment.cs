@@ -29,16 +29,42 @@ namespace PlanetGen.Surface
                  "settings) and water inventory: from no iron core to a Mercury-like one. Core composition and mass follow " +
                  "from it (shown below).")]
         [Min(0.1f)] public float surfaceGravity = PlanetBulk.EarthGravity;
-        [Tooltip("Length of one rotation (sidereal day), hours. Sets the wind bands the clouds follow: slow rotation gives " +
-                 "one circulation cell per hemisphere, Earth three, faster rotation more and narrower bands.")]
-        [Min(0.5f)] public float dayLengthHours = 24f;
-        [Tooltip("Axial tilt, degrees (Earth 23.4; above 90 the planet spins backwards, like Venus at 177). Sets the " +
-                 "seasons and how far the rainy equatorial band swings north and south.")]
-        [Range(0f, 180f)] public float axialTiltDeg = 23.44f;
         [Tooltip("Share of the atmosphere lost to space per Gyr, %. Earth today ≈ 2% (mostly hydrogen from water). " +
                  "Stored only for now: atmosphere loss over time is not modelled yet. A slow loss implies a strong " +
                  "magnetic field (derived later).")]
         [Range(0f, 100f)] public float atmosphereLossPercentPerGyr = 2f;
+
+        // ---- orbit and spin (FINAL_DETAIL_PASS.md §5): set the seasons and the formation climate; none affects tectonics
+        [InspectorGroup("Orbit & spin", Parent = SavedGroup)]
+        [Tooltip("Length of the year (one orbit), Earth days. Earth 365.25.")]
+        [Min(1f)] public float yearLengthDays = 365.25f;
+        [Tooltip("How oval the orbit is: 0 = circle, the default (Earth 0.017, Mars 0.093). The planet is nearer the " +
+                 "star, and so warmer, around periapsis: seasons even without axial tilt, and harsher ones with it. Makes " +
+                 "the game harder: life has to survive the whole year's swing. The star flux setting is the yearly average.")]
+        [Range(0f, 0.9f)] public float eccentricity = 0f;
+        [Tooltip("Season of the closest approach to the star, as solar longitude, degrees: 0 = northern spring equinox, " +
+                 "90 = northern summer solstice, 180 = autumn, 270 = winter. Earth ≈ 283 (early January), which softens " +
+                 "northern winters.")]
+        [Range(0f, 360f)] public float periapsisSolarLongitudeDeg = 283f;
+        [Tooltip("Free: the planet turns once per day length. Tidally locked: once per orbit, so one face always looks " +
+                 "toward the star (the Moon toward Earth). 3:2 resonance: three turns per two orbits (Mercury).")]
+        public SpinMode spinMode = SpinMode.Free;
+        [Tooltip("Length of one rotation (sidereal day), hours, for free spin. Slow rotation gives one circulation cell " +
+                 "per hemisphere, Earth three, faster rotation more and narrower bands.")]
+        [Min(0.5f)] public float dayLengthHours = 24f;
+        [Tooltip("Axial tilt, degrees (Earth 23.4, Uranus 82). Sets the seasons and how far the rainy band swings north " +
+                 "and south; above ~54° the poles get more sunlight over a year than the equator.")]
+        [Range(0f, 90f)] public float axialTiltDeg = 23.44f;
+        [Tooltip("The planet spins backwards (clockwise seen from its north pole, like Venus): east and west swap.")]
+        public bool retrogradeSpin = false;
+        [Tooltip("Where the spin axis (north pole) passes through the finished geography: latitude and longitude on the " +
+                 "map, degrees. 90 = the map's own north pole. Moving it turns the whole geography under the axis " +
+                 "(drag the handle on the globe in the Scene view).")]
+        [Range(-90f, 90f)] public float poleLatitudeDeg = 90f;
+        [Range(-180f, 180f)] public float poleLongitudeDeg = 0f;
+        [Tooltip("Turn of the geography about the spin axis, degrees. For tidally locked and resonant planets it sets " +
+                 "which side faces the star (at periapsis); for free spin it only sets the prime meridian.")]
+        [Range(-180f, 180f)] public float facingLongitudeDeg = 0f;
 
         [InspectorGroup("Water", Parent = SavedGroup)]
         [Tooltip("Total water inventory in all phases, in Earth oceans (1 = 1.335e9 km³ of liquid water). Distinct from " +
@@ -221,6 +247,9 @@ namespace PlanetGen.Surface
         {
             version = EnvironmentSettings.CurrentVersion,
             surfaceGravity = surfaceGravity, dayLengthHours = dayLengthHours, axialTiltDeg = axialTiltDeg,
+            yearLengthDays = yearLengthDays, eccentricity = eccentricity, periapsisSolarLongitudeDeg = periapsisSolarLongitudeDeg,
+            spinMode = spinMode, retrogradeSpin = retrogradeSpin, poleLatitudeDeg = poleLatitudeDeg,
+            poleLongitudeDeg = poleLongitudeDeg, facingLongitudeDeg = facingLongitudeDeg,
             atmosphereLossPercentPerGyr = atmosphereLossPercentPerGyr, waterInventoryEarthOceans = waterInventoryEarthOceans,
             atmospherePreset = atmospherePreset, surfacePressureBar = surfacePressureBar, atmosphere = atmosphere,
             starFlux = starFlux, planetAlbedo = planetAlbedo, initialSurfaceTemperatureC = initialSurfaceTemperatureC,
@@ -237,6 +266,19 @@ namespace PlanetGen.Surface
             if (e.version > EnvironmentSettings.CurrentVersion)
                 throw new System.IO.InvalidDataException($"environment settings version {e.version} is newer than this build");
             surfaceGravity = e.surfaceGravity; dayLengthHours = e.dayLengthHours; axialTiltDeg = e.axialTiltDeg;
+            if (e.version < 2)
+            {
+                // version 1 had no orbit settings, and tilt above 90° meant backwards spin
+                var d = new EnvironmentSettings().WithOrbitDefaults();
+                e.yearLengthDays = d.yearLengthDays; e.eccentricity = d.eccentricity;
+                e.periapsisSolarLongitudeDeg = d.periapsisSolarLongitudeDeg; e.spinMode = d.spinMode;
+                e.poleLatitudeDeg = d.poleLatitudeDeg; e.poleLongitudeDeg = d.poleLongitudeDeg; e.facingLongitudeDeg = d.facingLongitudeDeg;
+                e.retrogradeSpin = e.axialTiltDeg > 90f;
+                if (e.retrogradeSpin) e.axialTiltDeg = 180f - e.axialTiltDeg;
+            }
+            axialTiltDeg = e.axialTiltDeg; yearLengthDays = e.yearLengthDays; eccentricity = e.eccentricity;
+            periapsisSolarLongitudeDeg = e.periapsisSolarLongitudeDeg; spinMode = e.spinMode; retrogradeSpin = e.retrogradeSpin;
+            poleLatitudeDeg = e.poleLatitudeDeg; poleLongitudeDeg = e.poleLongitudeDeg; facingLongitudeDeg = e.facingLongitudeDeg;
             atmosphereLossPercentPerGyr = e.atmosphereLossPercentPerGyr; waterInventoryEarthOceans = e.waterInventoryEarthOceans;
             atmospherePreset = _appliedPreset = e.atmospherePreset; surfacePressureBar = e.surfacePressureBar; atmosphere = e.atmosphere;
             starFlux = e.starFlux; planetAlbedo = e.planetAlbedo; initialSurfaceTemperatureC = e.initialSurfaceTemperatureC;
@@ -339,18 +381,50 @@ namespace PlanetGen.Surface
         /// <summary>Weather time of what is shown, hours.</summary>
         public double WeatherHours => PlaybackSeconds * weatherHoursPerSecond;
         /// <summary>Fraction of the year (weather time) of what is shown: 0 = northern spring equinox.</summary>
-        public double YearPhase => WeatherHours / (YearLengthDays * 24.0);
+        public double YearPhase => WeatherHours / (math.max(yearLengthDays, 1f) * 24.0);
         /// <summary>Latitude of the subsolar point now, degrees (the season).</summary>
-        public float SubsolarLatitudeDeg => math.degrees(PlanetSun.DeclinationRad(axialTiltDeg, YearPhase));
+        /// <summary>Tilt in the 0 … 180° convention (above 90 = backwards spin), as the sun's seasonal path uses it.</summary>
+        public float EffectiveTiltDeg => retrogradeSpin ? 180f - axialTiltDeg : axialTiltDeg;
 
-        /// <summary>Direction to the sun (world) for what is shown: the scene light's longitude, latitude from the season.</summary>
-        public Vector3 SunDirection
+        /// <summary>The orbit and spin settings, for the formation climate.</summary>
+        public Detail.OrbitSpin OrbitSpin => new Detail.OrbitSpin
+        {
+            yearLengthDays = yearLengthDays, eccentricity = eccentricity, periapsisSolarLongitudeDeg = periapsisSolarLongitudeDeg,
+            spinMode = spinMode, dayLengthHours = dayLengthHours, axialTiltDeg = axialTiltDeg, retrograde = retrogradeSpin,
+            poleLatitudeDeg = poleLatitudeDeg, poleLongitudeDeg = poleLongitudeDeg, facingLongitudeDeg = facingLongitudeDeg
+        };
+
+        public float SubsolarLatitudeDeg => math.degrees(PlanetSun.DeclinationRad(EffectiveTiltDeg, YearPhase));
+
+        /// <summary>Direction to the sun (world): the scene light's direction in the orbit plane (perpendicular to the
+        /// planet object's +Y). The season comes from the drawn spin axis, which is tilted (DisplayAxisTilt).</summary>
+        public Vector3 SunDirection => PlanetSun.Direction(transform.up, SunReference, 0f, 0.0);
+
+        Vector3 SunReference
         {
             get
             {
                 var L = ResolveSun();
-                Vector3 reference = L != null ? -L.transform.forward : new Vector3(0.5f, 0.6f, -0.6f).normalized;
-                return PlanetSun.Direction(transform.up, reference, axialTiltDeg, YearPhase);
+                return L != null ? -L.transform.forward : new Vector3(0.5f, 0.6f, -0.6f).normalized;
+            }
+        }
+
+        /// <summary>Display only: the rotation (planet object frame) tilting the drawn spin axis from +Y by the axial
+        /// tilt. The axis leans toward the sun at the northern summer solstice and away at the winter one, so the sun
+        /// stands over latitude asin(sin(tilt)·sin(2π·yearPhase)), as PlanetSun.DeclinationRad.</summary>
+        public Quaternion DisplayAxisTilt
+        {
+            get
+            {
+                Vector3 up = Vector3.up;
+                Vector3 e1 = Vector3.ProjectOnPlane(transform.InverseTransformDirection(SunReference), up);
+                if (e1.sqrMagnitude < 1e-8f) e1 = Vector3.right;
+                e1.Normalize();
+                Vector3 t = Vector3.Cross(up, e1);
+                double f = YearPhase - System.Math.Floor(YearPhase);
+                Vector3 h = (float)System.Math.Sin(2.0 * System.Math.PI * f) * e1 - (float)System.Math.Cos(2.0 * System.Math.PI * f) * t;
+                float tilt = math.radians(math.clamp(axialTiltDeg, 0f, 90f));
+                return Quaternion.FromToRotation(up, math.cos(tilt) * up + math.sin(tilt) * h);
             }
         }
 
@@ -359,6 +433,7 @@ namespace PlanetGen.Surface
         bool FollowTimeline()
         {
             if (_planet == null) return false;
+            ApplyDisplayOrientation();   // the axis tilt follows the season
             double sec = PlaybackSeconds; var rot = _planet.DisplayRotation;
             if (sec == _seenSec && rot == _seenRot) return false;
             _seenSec = sec; _seenRot = rot;
@@ -392,6 +467,19 @@ namespace PlanetGen.Surface
         public ClimateState CurrentClimate
         {
             get { var St = ClimateAt(NowMyr, out var a, out _); return SimpleClimate.StateAt(St, a.y); }
+        }
+
+        /// <summary>What the formation climate (FINAL_DETAIL_PASS.md §5) needs at time t: the global sea-level
+        /// temperature (basin), the surface water as liquid or ice, the total pressure, rotation and tilt.</summary>
+        public Detail.FormationClimateInputs FormationClimateInputsAt(float t)
+        {
+            var St = ClimateAt(t, out var a, out _);
+            var c = SimpleClimate.StateAt(St, a.y);
+            return new Detail.FormationClimateInputs
+            {
+                meanTempK = c.tempK, liquidWaterKm3 = St.waterKm3 * c.liquidFrac, pressureBar = c.pressureBar,
+                starFlux = starFlux, albedo = planetAlbedo, orbit = OrbitSpin
+            };
         }
 
         /// <summary>Greenhouse optical depth at the current equilibrium (dimensionless; Earth ≈ 0.82).</summary>
@@ -511,6 +599,7 @@ namespace PlanetGen.Surface
         void OnEnable()
         {
             _planet = GetComponent<PlanetTectonicsMesh>();
+            _seenRotationDays = OrbitSpin.RotationDays;
             _planet.PreviewUploaded -= OnPreviewUploaded;
             _planet.PreviewUploaded += OnPreviewUploaded;
             _planet.MarkPreviewDirty();
@@ -542,7 +631,38 @@ namespace PlanetGen.Surface
             SyncAtmospherePreset();
             _histDirty = true;
             // every setting here is re-evaluated without re-simulating: just ask for a redraw
-            if (_planet != null) _planet.MarkPreviewDirty();
+            if (_planet != null) { SyncViewSpin(); ApplyDisplayOrientation(); _planet.MarkPreviewDirty(); }
+        }
+
+        /// <summary>Display only: turns the drawn globe so the chosen pole (Orbit &amp; spin) is its spin axis, and the
+        /// spin runs backwards for a retrograde planet. The default pole (latitude 90°, facing 0°) leaves it unturned.</summary>
+        void ApplyDisplayOrientation()
+        {
+            var F = OrbitSpin.SpinFrame();
+            // rotation taking the map axes onto the spin frame (columns x, pole, z); its inverse puts the pole on +Y
+            var toFrame = Quaternion.LookRotation((Vector3)F.c2, (Vector3)F.c1);
+            _planet.SetDisplayOrientation(DisplayAxisTilt, Quaternion.Inverse(toFrame), retrogradeSpin);
+        }
+
+        [System.NonSerialized] float _seenRotationDays = -1f;
+
+        /// <summary>When the planet's rotation period changes (day length, or the year for a locked or resonant
+        /// planet), the view spin is set to match it at the weather clock (weatherHoursPerSecond); it stays freely
+        /// adjustable afterwards. Locked planets turn once per year, which shows as almost no spin.</summary>
+        void SyncViewSpin()
+        {
+            float rot = OrbitSpin.RotationDays;
+            bool changed = _seenRotationDays > 0f && math.abs(rot - _seenRotationDays) > 1e-6f * rot;
+            _seenRotationDays = rot;
+            if (!changed || _planet == null) return;
+            float turns = math.clamp(weatherHoursPerSecond / math.max(rot * 24f, 1e-3f), 0f, 1f);
+#if UNITY_EDITOR
+            UnityEditor.Undo.RecordObject(_planet, "Match view spin to day length");
+#endif
+            _planet.displaySpinTurnsPerSecond = turns;
+#if UNITY_EDITOR
+            UnityEditor.EditorUtility.SetDirty(_planet);
+#endif
         }
 
         /// <summary>A newly chosen preset fills composition and pressure; a manual edit of those turns it into Custom.</summary>
@@ -565,6 +685,7 @@ namespace PlanetGen.Surface
         void Update()
         {
             if (_planet == null) return;
+            ApplyDisplayOrientation();
             FollowTimeline();
             if (!WantView(_planet)) HideView();
             else if (_go != null) UpdateMaterial();

@@ -137,7 +137,7 @@ namespace PlanetGen.World
                     environmentJson = env != null ? env.ExportSettingsJson() : null,
                     terrainJson = env != null ? env.ExportTerrainJson() : null,
                 };
-                FinalDetailPass.Run(world);
+                FinalDetailPass.Run(world, env);
                 folder = WorldStore.Create(name, world);
                 var readBack = WorldStore.Load(folder, out _);
                 planet.ShowFinalized(readBack.geology, folder);
@@ -173,9 +173,9 @@ namespace PlanetGen.World
             var detail = world.detail;
             if (detail == null)
             {
-                detail = TerrainDescriptorPass.Run(world.geology);
-                Debug.Log($"[World] {folder} has no {WorldStore.DetailFileName} (saved before it existed); terrain " +
-                          "descriptors computed from its geology. They are not written back.");
+                detail = FinalDetailPass.Compute(world.geology, env);
+                Debug.Log($"[World] {folder} has no current {WorldStore.DetailFileName} (saved before it existed, or " +
+                          "with an older contract); detail results computed from its geology and environment. They are not written back.");
             }
             env.SetFinalDetail(detail);
         }
@@ -201,16 +201,42 @@ namespace PlanetGen.World
     }
 
     /// <summary>
-    /// The final detailing pass (Open: its contents are not decided). Runs once, on the snapshot, before it is saved;
-    /// later steps (major ranges, drainage, climate) will add their own results here and their own files to the world.
-    /// Empty for now.
+    /// The final detailing pass (Docs/World/FINAL_DETAIL_PASS.md, Experimental). Runs once, on the snapshot, before it
+    /// is saved: terrain descriptors, plates and features (step 2), then the formation climate (step 3), which reads
+    /// the environment at the chosen moment.
     /// </summary>
     public static class FinalDetailPass
     {
-        /// <summary>Fills the world's detail results from its geology (and, in later steps, its environment).</summary>
-        public static void Run(WorldData world)
+        /// <summary>Fills the world's detail results from its geology and environment.</summary>
+        public static void Run(WorldData world, PlanetEnvironment env)
         {
-            world.detail = TerrainDescriptorPass.Run(world.geology);   // step 2a: terrain descriptors
+            world.detail = Compute(world.geology, env);
+        }
+
+        public static TerrainDescriptors Compute(GeologicalSnapshot geology, PlanetEnvironment env)
+        {
+            var d = TerrainDescriptorPass.Run(geology);   // step 2: terrain descriptors, plates, features
+            if (env != null) AddFormationClimate(d, geology, env.FormationClimateInputsAt(geology.header.timeMyr));
+            return d;
+        }
+
+        /// <summary>Step 3: the formation climate on the final elevation (base + feature profiles at the vertices).</summary>
+        public static void AddFormationClimate(TerrainDescriptors d, GeologicalSnapshot geology, FormationClimateInputs inp)
+        {
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            var ei = ElevationInputs.Build(geology, d);
+            var elev = new float[ei.VertexCount];
+            for (int i = 0; i < elev.Length; i++) elev[i] = ei.baseKm[i] + ei.vertexProfileKm[i];
+            var c = FormationClimate.Run(geology, elev, inp);
+            d.climateTemperatureK = c.temperatureK; d.climatePrecipitationMmYr = c.precipitationMmYr;
+            d.climateWarmestMonthK = c.warmestMonthK; d.climateColdestMonthK = c.coldestMonthK;
+            d.climatePrecipitationSeasonMmYr = c.precipitationSeasonMmYr;
+            d.climateWindMs = c.windMs; d.climateIceFraction = c.iceFraction;
+            d.header.hasClimate = true; d.header.hasIce = c.iceFraction != null;
+            d.header.climateSeaLevelKm = c.seaLevelKm; d.header.climateMeanTempK = inp.meanTempK; d.header.climateCells = c.cells;
+            Debug.Log($"[World] Formation climate: mean {inp.meanTempK - 273.15f:0.0} °C, sea level {c.seaLevelKm:0.00} km, " +
+                      $"{c.cells} cells per hemisphere, ice {(c.iceFraction != null ? "possible" : "not possible")}, {sw.ElapsedMilliseconds} ms " +
+                      $"(sunlight {c.insolationMs}, temperature {c.temperatureMs}, moisture {c.moistureMs}).");
         }
     }
 }

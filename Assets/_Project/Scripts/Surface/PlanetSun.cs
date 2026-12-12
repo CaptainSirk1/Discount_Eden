@@ -4,9 +4,10 @@ using UnityEngine;
 namespace PlanetGen.Surface
 {
     /// <summary>
-    /// Sun direction over the seasons (Docs/Surface/CLOUDS.md §2.4). The planet's +Y is the spin axis; the scene light
-    /// gives the sun's longitude, and the subsolar latitude follows the season: asin(sin(tilt)·sin(2π·yearPhase)).
-    /// The day/night sweep is not here: the drawn planet itself turns (PlanetTectonicsMesh.DisplayRotation).
+    /// Sun direction and season helpers (Docs/Surface/CLOUDS.md §2.4). The view keeps the sun in the orbit plane (tilt 0
+    /// here) and tilts the drawn spin axis instead (PlanetEnvironment.DisplayAxisTilt), so the subsolar latitude is
+    /// asin(sin(tilt)·sin(2π·yearPhase)). The day/night sweep is not here: the drawn planet itself turns
+    /// (PlanetTectonicsMesh.DisplayRotation).
     /// </summary>
     public static class PlanetSun
     {

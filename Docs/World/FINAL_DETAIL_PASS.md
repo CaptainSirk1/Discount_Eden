@@ -447,46 +447,134 @@ the descriptors above instead. Whether they stay in the contract long-term is in
 
 ## 5. Formation climate
 
-Open (proposal for approval, 2026-12-11). A coarse annual-mean climate, computed once by Proceed to shape terrain
-and drainage (step 4). It is not the gameplay climate: that is a later system, which reads the fixed geography and
-never changes it (§1, §6.1).
+A coarse climate, computed once by Proceed to shape terrain and drainage (step 4). It is not the gameplay climate:
+that is a later system, which reads the fixed geography and never changes it (§1, §6.1).
 
-### 5.1 Inputs
+**Decided (user, 2026-12-11):**
+- The wind-carried moisture model (not latitude bands only); results stored in detail.bin.
+- Ice is computed only if the temperature distribution allows it somewhere on the planet, and then only its extent is
+  recorded (terrain effects such as fjords wait for the coastline step, §7). Ice comes from moisture, temperature and
+  elevation together. Users set the planet's overall temperature before leaving the tectonics stage, and the
+  formation climate follows that setting.
+- An orbit and spin model replaces the single tilt setting: orbit shape, spin modes including tidal locking, and the
+  pole's position on the finished geography (§5.1). It belongs to the environment and Proceed stage; tectonics doesn't
+  depend on rotation.
+- **Orbits are circular by default** (eccentricity 0). Strong seasons make the game harder, since life has to survive
+  the whole year and testing a biological system over a year is slow; the inspector warns when the orbit is oval.
+- **The view shows the real spin axis:** the drawn globe spins about its tilted axis, and changing the day length
+  sets the view spin to match (§5.1). The view spin stays separately adjustable.
+- **Moisture:** dry deserts are wanted, but continents shouldn't be mostly desert whatever the ocean area. Storm
+  mixing and soil-water evaporation were added (2026-12-11); the mountain barrier effect is kept as it is for now.
+- **Seasons during gameplay:** players need an estimate of how their world changes over a year, not a detailed
+  simulation. The later gameplay climate should run a seasonal check periodically, together with the other climate
+  checks terraforming needs. If a full-year computation is ever too slow for interactive use, show a single moment
+  first and finish the year in the background. The formation climate itself costs ~6 s once, at Proceed, so it
+  computes the full year directly. It is already a fast seasonal estimate, not a weather simulation: a year is 12
+  monthly temperature steps and 4 seasons of moisture transport, each season brought to its typical state.
 
-- The final planet's elevation at the vertices (base' + profiles, §4.2.3) and the sea level at the chosen moment.
-- The saved environment settings: day length, axial tilt, surface pressure, star flux, water inventory.
-- The global mean surface temperature at the chosen moment, from the Surface system's climate (`ClimateState.tempK`).
-  Nothing in the Surface system varies with latitude today; this step adds that, for the formation climate only.
+### 5.1 Implementation, step 3 (Experimental, 2026-12-11, version 2)
 
-### 5.2 Proposed model (per vertex, on the ~20k-vertex mesh)
+`Scripts/Surface/Detail/FormationClimate.cs`, called by `FinalDetailPass` (World) at Proceed and, for a world whose
+detail.bin predates it, on load. Inputs (`PlanetEnvironment.FormationClimateInputsAt(t)`): the global sea-level
+temperature (the Surface climate's basin temperature) and liquid water at the chosen moment, total pressure, star
+flux, planetary albedo, the orbit and spin settings, and the final elevation at the vertices (base' + profiles, §4.2.3).
 
-1. **Temperature.** Global mean + a latitude term from annual-mean insolation for the axial tilt (analytic), scaled
-   by how well the atmosphere carries heat poleward (less contrast for thick atmospheres) − 6.5 K per km above sea
-   level. Ocean vertices are moderated toward the zonal mean.
-2. **Circulation.** The number of cells per hemisphere from the rotation rate (Earth's 24 h → 3; slow rotation → 1;
-   fast → more and narrower; an empirical scaling, labelled as such). The cells give each latitude its prevailing
-   wind (trade winds, westerlies, polar easterlies) and whether air rises there (wet: the equatorial and polar fronts)
-   or sinks (dry: the subtropical highs).
-3. **Moisture.** Air picks up moisture over open water (more when warmer, by Clausius–Clapeyron) and carries it
-   downwind across the mesh, a few hundred passes of upwind transport. Over land it rains out a fraction per step,
-   more where the band rises and where the wind climbs a slope, so mountains get wet windward sides and rain shadows
-   behind them, and interiors far from the sea dry out.
-4. **Ice.** Where the formation temperature is below freezing all year on land, an ice fraction. The terrain effects
-   (fjords, U-shaped valleys) wait for the coastline step (§7).
+**Orbit and spin settings** (environment, *Orbit & spin*, saved with the world; environment.json version 2, older
+files migrate: a tilt above 90° becomes retrograde spin):
+- Year length (days), eccentricity (0–0.9, default 0), season of periapsis (solar longitude, Earth 283°).
+- Spin: *Free* (day length), *Tidally locked* (one face to the star, as the Moon to Earth) or *3:2 resonance*
+  (Mercury: three turns per two orbits). Tilt 0–90° and a separate *retrograde* switch.
+- Pole position: the latitude and longitude on the finished geography where the north spin pole lies, and a facing
+  angle about it (for a locked planet, which longitude faces the star).
+- **View (display only):** the globe is drawn with the chosen pole on its spin axis, the axis tilted from the orbit's
+  normal (the planet object's +Y) by the axial tilt, and the spin runs backwards when retrograde
+  (`PlanetTectonicsMesh.SetDisplayOrientation(axisTilt, orientation, retrograde)`, set by the environment). The sun
+  stays in the orbit plane; the axis leans toward it at the northern summer solstice and away at the winter one, so
+  the season is shown by the tilt (`PlanetEnvironment.DisplayAxisTilt`; the year phase now uses the year-length
+  setting). Changing the rotation period (day length, or the year for a locked or 3:2 planet) sets *View: spin* to
+  weather clock ÷ rotation period (Earth at 6 h/s: 0.25 turns/s); afterwards it is freely adjustable.
 
-### 5.3 Outputs (proposed: stored)
+**Steps:**
+- **Sea level:** the level that holds the liquid water over the vertex elevations (bisection).
+- **Sunlight:** 12 months from the northern spring equinox, Kepler orbit (flux ∝ 1/r²; scaled so the yearly mean is
+  1361 W/m² × star flux). Fast free spin uses the analytic daily mean (6 samples per month); locked, resonant and slow
+  planets are sampled 48 times per month with the point under the star moving at orbital minus spin rate (two years
+  for 3:2).
+- **Temperature:** an energy balance per vertex. Heat capacity: 60 m ocean mixed layer, or land (and sea ice below
+  −1.8 °C). Outgoing radiation A + 2 W/m²/K × T. Heat spreads with D = 0.33 W/m²/K × pressure (at least 0.03) on the
+  unit sphere, discretised as the cotangent Laplacian (weight D/√3 per edge on an equilateral mesh, so independent of
+  resolution). Ice-albedo feedback: planetary albedo +0.3 where the surface (after the lapse rate) is 10 K below
+  freezing, ramping from 0 at freezing. The yearly-mean steady state is solved first (6 rounds, recalibrating A so the
+  global mean equals the setting), then two years of monthly implicit steps by conjugate gradients; the second year
+  is kept, and a final uniform shift restores the exact mean. Then −6.5 K per km above sea level.
+- **Circulation, per season:** for a rotating planet, cells per hemisphere = round(3·√(1/rotation days)), 1–8
+  (Earth 3), arranged about the season's warmest latitude band (rising air follows the sun: monsoon-like shifts).
+  Tidally locked: surface flow toward the point under the star, rising there and sinking on the night side.
+- **Moisture, per season:** semi-Lagrangian steps along the wind (a step is the time to cross one mesh spacing at
+  7 m/s, ~6 h at 23k vertices), evaporation from open water toward saturation (~7 %/K), rain-out by uplift, climbing
+  and excess, run for two cycles of four seasons; the second is kept and scaled so the global mean is
+  1000 mm/yr × e^(0.02·(T − 288 K)) × min(1, ocean fraction / 0.3). Added 2026-12-11:
+  - **Storm mixing:** eddy diffusion of moisture, 10⁶ m²/s × pressure (0.1–3 bar) in the mid-latitude storm belts,
+    35 % of that in the tropics and near the poles (shape sin²(2·latitude) in the spin frame; uniform on a locked
+    planet). Applied implicitly every 16 steps (conjugate gradients, cotangent weights); conserves total moisture.
+  - **Soil water:** each land vertex keeps a bucket (4 model units, ~120 mm at Earth calibration) filled by rain.
+    Evaporation = 0.6 × the open-water rate × wetness (bucket fill) × how far the air is from saturation, a tenth of
+    that on frozen ground; overflow runs off; 0.2 % drains per step. This replaces the fixed 35 % recycling: wet
+    regions pass moisture inland, dry ground gives little back.
+- **Ice (land):** only if some land month is below +2 °C. Snow = monthly precipitation × the snow share (all snow
+  below −2 °C, all rain above +2 °C); melt by positive degree-days (4 mm water per degree-day, monthly temperature
+  spread σ = 4.5 K, Calov and Greve 2005). A lasting surplus of 30 mm/yr or more gives full ice (over the
+  formation timescale even a thin surplus builds a sheet; Antarctica's interior receives ~50 mm/yr). So cold dry
+  interiors stay ice-free (as Siberia did in the last ice age), and high mountains ice over where it snows enough.
 
-Per vertex: mean temperature (K), precipitation (mm/yr), prevailing wind (tangent vector, m/s), ice fraction; about
-20 bytes per vertex (~0.5 MB at 20k vertices). Proposed as new sections in detail.bin (a minor version of the terrain
-descriptor contract, so older worlds without them recompute on load). Stored rather than recomputed because the
-hydrology (step 4) is stored: a later algorithm change must not leave saved rivers out of step with the climate that
-made them (§9 question 2).
+**Stored** in detail.bin (terrain descriptor contract 0.4.0): `climate.temperatureK` (yearly mean),
+`climate.warmestMonthK`, `climate.coldestMonthK`, `climate.precipitationMmYr`, `climate.precipitationSeasonMmYr`
+(four seasons from the northern spring equinox), `climate.windMs` (yearly mean, tangent, m/s), `climate.iceFraction`
+(only when ice is possible). The header records the sea level used, the mean temperature, the cell count and whether
+ice exists. A detail.bin with an older contract is recomputed on load and not written back.
 
-### 5.4 Checks
+**Map views** (flat map overlay, final planet): *Formation temperature*, *Warmest month*, *Coldest month*,
+*Precipitation* (logarithmic, 50–4000 mm/yr), *Wind & ice*; the coastline in black (`Surface/Editor/ClimateMapViews.cs`).
 
-Flat map views of temperature, precipitation and wind. With Earth-like settings: wet tropics, dry belts near 20–30°,
-wet mid-latitude west coasts, rain shadows behind ranges, dry continental interiors; land precipitation of the order
-of Earth's ~700 mm/yr mean. Cost measured at 20k vertices (target: well under the few seconds Proceed already takes).
+**Verified** (2026-12-11, the user's world "Planet 62523 at 2625 Myr": 29 % land, average land 2.1 km above sea
+level; its saved environment is 33 °C, tilt 78°):
+- Compiles; no console errors. Two runs give identical results. detail.bin round trip exact (1.37 MB). Loading the
+  world recomputes the climate (contract 0.3.0 file) in 4.6 s and leaves its files untouched.
+- Cost ~6 s (sunlight 0.2, temperature 1.5, moisture 2.5, plus setup), managed C#, parallel. Storm mixing every 8
+  steps instead of 16 cost 1 s more with nearly the same result.
+- **Moisture with storm mixing and soil water** (Earth-like, circular orbit): land precipitation p10 / median / p90
+  64 / 366 / 1842 mm/yr (before: 7 / 184 / 1808); 40 % of land under 250 mm/yr (Earth ~30 %; this planet's land is
+  a 2 km plateau). Mean by distance from the coast: 2368 mm/yr within ~300 km (the climb onto the plateau), 521 at
+  450–750 km, 455 at 0.9–1.5 Mm, 390 at 1.6–3 Mm. Land by latitude: tropics 1200–1350 mm/yr, subtropics 220–370.
+  Land ice 9.4 % (before 5.3 %; Earth ~10 %). At 5 °C: median 60 mm/yr, 70 % under 250, ice 45 %; at −15 °C:
+  median 10, ice 46 %; the saved 33 °C: median 302, 41 % under 250, no ice. Deterministic.
+- **View:** at tilt 78.2° and the solstice, the drawn axis leans 78.2° and the sun stands over 78.20° latitude (as the
+  season formula); the chosen pole lies on the drawn axis (0.000°). A 12 h day set the view spin to 0.5 turns/s,
+  24 h to 0.25 (weather clock 6 h/s).
+- **Earth-like** (15 °C, tilt 23.4°, same geography), sea-level zonal means: equator 29 °C; 70–90° −8 °C (north,
+  mostly ocean) and −14 °C (south); polar winters −22 and −32 °C. 5 % of land iced, 82 % in both polar bands (this
+  planet has little polar land). At 5 °C: 27 % of land iced (Earth's last glacial maximum ~25 %); at 20 °C: 1 %;
+  at −15 °C: 31 % (dry interiors stay bare).
+- **The saved 33 °C, tilt 78°:** poles warmer than the equator (52 vs 25 °C yearly; polar summers 66 °C), as expected
+  for a tilt above 54°; no ice.
+- **Eccentricity 0.4, tilt 5°:** land swings from 31 °C (warmest month) to −9 °C (coldest), the seasons set by the
+  orbit. **Tidally locked:** the face toward the star 19 °C, the far side down to −9 °C; rain falls under the star
+  and the night side is dry. **3:2 resonance (88-day year)** runs and gives one cell per hemisphere.
+- Pole moved to map point (0°, 0°): that point is drawn at the top of the globe.
+- **Fixed during testing:** the first solver (4 Jacobi sweeps per month) was far from converged under strong heat
+  spreading and flattened everything (seasonal range under 1 K, 7 K from equator to pole); replaced by conjugate
+  gradients. Without the ice-albedo feedback the Earth-like poles were ~10 K too warm.
+
+**Known limitations:**
+- No ocean currents; the wind follows zonal bands about the warmest latitude, so continents don't steer it except
+  through rain-out (no monsoon lows over land, no blocking).
+- Cold planets are still dry (median land precipitation 60 mm/yr at 5 °C, 10 at −15 °C) and so very icy at 5 °C
+  (45 % of land; this planet's high land is ~13 K colder than sea level). No monsoon inflow yet; the mountain barrier
+  still rains out most moisture on the first slope (both proposed, not decided).
+- Soil-bucket units are model moisture units, so its size in mm follows the global calibration.
+- Ice sheets don't flow: ice covers only where snow outlasts melt, not the margins a real sheet spreads over.
+- Sea ice changes the heat capacity and albedo but isn't stored as a field.
+- The cell-count scaling, the diffusion and albedo constants and all rain rates are calibrated on one geography.
 
 ## 6. Hydrology
 
@@ -607,7 +695,7 @@ Each step adds its own sections, so each is a minor contract version.
    CPU twin, driven from saved inputs. This is the foundation, and it fixes coastline consistency.
 2. **Tectonic features and fields.** Ridges, transforms, trenches, rifts and orogen crests, plus relief amplitude,
    grain and style. Needs no climate; all the inputs exist.
-3. **Formation climate.**
+3. **Formation climate.** Implemented (Experimental, §5.1): version 2 with orbit, spin, seasons and ice mass balance.
 4. **Hydrology and erosion.**
 5. **Coastline character.**
 

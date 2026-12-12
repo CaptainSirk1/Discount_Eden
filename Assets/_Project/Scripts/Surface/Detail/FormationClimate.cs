@@ -1,0 +1,610 @@
+using PlanetGen.Tectonics;
+using Unity.Mathematics;
+
+namespace PlanetGen.Surface.Detail
+{
+    /// <summary>Orbit and spin of the planet (the environment's "Orbit &amp; spin" settings).</summary>
+    public struct OrbitSpin
+    {
+        public float yearLengthDays, eccentricity, periapsisSolarLongitudeDeg;
+        public SpinMode spinMode;
+        public float dayLengthHours, axialTiltDeg;
+        public bool retrograde;
+        public float poleLatitudeDeg, poleLongitudeDeg, facingLongitudeDeg;
+
+        /// <summary>Spin frame in the geology's (map's) frame, as columns: x (prime meridian on the equator), y (north
+        /// pole), z. The map convention latitude = asin(y), longitude = atan2(z, x) holds in it.</summary>
+        public float3x3 SpinFrame()
+        {
+            float la = math.radians(poleLatitudeDeg), lo = math.radians(poleLongitudeDeg);
+            float3 n = new float3(math.cos(la) * math.cos(lo), math.sin(la), math.cos(la) * math.sin(lo));
+            float3 r = new float3(1f, 0f, 0f) - n * n.x;                     // the map's +x, on the new equator
+            if (math.lengthsq(r) < 1e-6f) r = new float3(0f, 0f, 1f) - n * n.z;
+            r = math.normalize(r);
+            float f = math.radians(facingLongitudeDeg);
+            float3 x = math.normalize(r * math.cos(f) + math.cross(n, r) * math.sin(f));   // turned about the pole
+            float3 z = math.cross(x, n);
+            return new float3x3(x, n, z);
+        }
+
+        /// <summary>Sidereal rotation period, days.</summary>
+        public float RotationDays => spinMode switch
+        {
+            SpinMode.TidallyLocked => yearLengthDays,
+            SpinMode.Resonance3To2 => yearLengthDays * 2f / 3f,
+            _ => dayLengthHours / 24f,
+        };
+
+        /// <summary>Years after which the pattern of sunlight repeats: 2 for the 3:2 resonance, else 1.</summary>
+        public int CycleYears => spinMode == SpinMode.Resonance3To2 ? 2 : 1;
+    }
+
+    /// <summary>What the formation climate needs from the planet's environment at the chosen moment.</summary>
+    public struct FormationClimateInputs
+    {
+        /// <summary>Global mean surface temperature at sea level, K (the Surface system's climate, basin temperature).</summary>
+        public float meanTempK;
+        /// <summary>Liquid (or frozen) surface water, km³: sets the sea level.</summary>
+        public float liquidWaterKm3;
+        /// <summary>Total surface pressure, bar: sets how well the atmosphere carries heat around the planet.</summary>
+        public float pressureBar;
+        /// <summary>Yearly mean stellar flux (Earth = 1) and the planet's Bond albedo.</summary>
+        public float starFlux, albedo;
+        public OrbitSpin orbit;
+    }
+
+    /// <summary>
+    /// Formation climate (Docs/World/FINAL_DETAIL_PASS.md §5, Experimental): a coarse climate per vertex, computed once
+    /// by Proceed to shape terrain and drainage. Not the gameplay climate. Twelve months over the year:
+    ///
+    /// 1. Sunlight per vertex and month from the orbit (Kepler, eccentricity, season of periapsis) and spin: for free
+    ///    spin much faster than the year the analytic daily mean; otherwise (tidally locked, 3:2, slow spin) sampled
+    ///    through the month, in the spin frame (pole and facing set by the user), over the whole cycle.
+    /// 2. Temperature: an energy balance per vertex: heat capacity (ocean mixed layer, or land and sea ice), absorbed
+    ///    sunlight, linear outgoing radiation, and diffusion to the neighbours, stronger in a thicker atmosphere;
+    ///    stepped month by month to a repeating year, with the outgoing radiation's offset set so the global mean is
+    ///    the Surface climate's. Then − 6.5 K per km above sea level.
+    /// 3. Circulation per season (4): rotating planets get bands of cells (count from the rotation period) centred on
+    ///    the season's warmest latitude (the rainy band follows the sun; on a steeply tilted planet it reaches far
+    ///    toward the poles); a tidally locked planet gets one cell from the point under the star.
+    /// 4. Moisture per season: carried downwind (semi-Lagrangian) and mixed by storms (eddy diffusion, strongest in the
+    ///    mid-latitude storm belts), taken up over open water, rained out where air rises or climbs; land gives water
+    ///    back by evaporation from its soil (a bucket filled by rain), so wet regions pass moisture inland and dry ones
+    ///    don't; scaled to a global mean.
+    /// 5. Ice sheets from the mass balance of snow against melt: snow = precipitation in months cold enough; melt from
+    ///    positive degree-days (monthly temperature with day-to-day spread); both with the elevation-lowered temperature.
+    ///    Ice where snow outlasts melt; no ice field where no land month is cold enough to snow.
+    ///
+    /// Deterministic (parallel loops write only their own vertex). Constants are first guesses (§9 question 7).
+    /// </summary>
+    public static class FormationClimate
+    {
+        public const int Months = 12, Seasons = 4, SpinUpYears = 2;
+        public const float SolarConstant = 1361f, LapseKPerKm = 6.5f;
+        // energy balance
+        public const float OlrB = 2.0f;                                 // W/m²/K
+        public const float OceanHeatCapacity = 4.0e6f * 60f;            // J/m²/K: 60 m mixed layer
+        public const float LandHeatCapacity = 1.5e7f;                   // J/m²/K: land, sea ice
+        public const float FreezeK = 271.35f;
+        public const float IceAlbedoBoost = 0.3f;                       // planetary albedo increase over snow and ice
+        /// <summary>Heat diffusion at 1 bar, W/m²/K per unit-sphere Laplacian (Earth energy-balance models ≈ 0.6),
+        /// scaled linearly with surface pressure (at least <see cref="MinDiffusion"/>).</summary>
+        public const float Diffusion1Bar = 0.33f, MinDiffusion = 0.03f;
+        // circulation and moisture
+        public const float BaseWindMs = 7f;
+        public const int FirstSeasonSteps = 240, SeasonSteps = 100, AverageSteps = 50;
+        public const float OceanUptake = 0.08f, BaseRain = 0.03f, ClimbRainPerKm = 0.5f, ExcessRain = 0.5f;
+        // land evaporation from soil water (a bucket per vertex, model moisture units; ~1 unit ≈ 30 mm at Earth calibration)
+        public const float SoilCapacity = 4f, LandEvapFactor = 0.6f, SoilDrainPerStep = 0.002f, FrozenSoilEvap = 0.1f;
+        // storm (eddy) mixing of moisture: diffusivity at 1 bar, m²/s, peaking in the mid-latitude storm belts
+        public const float EddyDiffusivity1Bar = 1.0e6f, EddyTropicsShare = 0.35f;
+        public const int DiffuseEverySteps = 16;
+        public const float EarthPrecipMmYr = 1000f, PrecipPerK = 0.02f;
+        // ice mass balance
+        public const float SnowAllK = 271.15f, RainAllK = 275.15f;     // all snow below −2 °C, all rain above +2 °C
+        public const float DegreeDaySigmaK = 4.5f, DegreeDayFactor = 4f;   // mm water per positive degree-day
+        public const float IceFullBalanceMmYr = 30f;                    // a lasting surplus this size builds a full ice sheet over the formation timescale
+
+        public static int CellsPerHemisphere(float rotationDays)
+            => math.clamp((int)math.round(3f * math.sqrt(1f / math.max(rotationDays, 0.02f))), 1, 8);
+
+        /// <summary>Prograde east at unit p for spin axis n: the display turns the planet counter-clockwise seen from the
+        /// north pole in Unity's left-handed frame, carrying the surface toward increasing longitude, which is
+        /// cross(p, n) (Unity.Mathematics' cross is the right-handed formula).</summary>
+        public static float3 GeographicEast(float3 p, float3 n)
+            => math.normalizesafe(math.cross(p, n), math.normalizesafe(math.cross(new float3(1f, 0f, 0f), n)));
+
+        public static float3 GeographicEast(float3 p) => GeographicEast(p, new float3(0f, 1f, 0f));
+
+        public sealed class Result
+        {
+            public float[] temperatureK, warmestMonthK, coldestMonthK, precipitationMmYr, iceFraction;   // ice null: none possible
+            public float4[] precipitationSeasonMmYr;
+            public float3[] windMs;
+            public float seaLevelKm;
+            public int cells;
+            public long insolationMs, temperatureMs, moistureMs;
+        }
+
+        /// <summary>Computes the formation climate on the geology's mesh. elevKm = the final elevation at the vertices
+        /// (ElevationInputs.baseKm + vertexProfileKm).</summary>
+        public static Result Run(GeologicalSnapshot s, float[] elevKm, FormationClimateInputs inp)
+        {
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            int n = s.VertexCount;
+            var pos = s.position; var tri = s.triangles;
+            float R = s.header.physicalRadiusKm;
+            var adj = new MeshAdjacency(pos, tri);
+            var geo = new GeologySampler(s);
+            var o = inp.orbit;
+
+            var area = new float[n];
+            for (int t = 0; t < tri.Length / 3; t++)
+            {
+                int a = tri[t * 3], b = tri[t * 3 + 1], c = tri[t * 3 + 2];
+                float A = 0.5f * math.length(math.cross(pos[b] - pos[a], pos[c] - pos[a])) * R * R / 3f;
+                area[a] += A; area[b] += A; area[c] += A;
+            }
+            double totalArea = 0; foreach (float a in area) totalArea += a;
+            float sea = SeaLevel(elevKm, area, inp.liquidWaterKm3);
+            var ocean = new bool[n]; double oceanArea = 0;
+            for (int i = 0; i < n; i++) { ocean[i] = elevKm[i] < sea; if (ocean[i]) oceanArea += area[i]; }
+            float oceanFrac = (float)(oceanArea / math.max(totalArea, 1e-9));
+
+            // spin frame coordinates
+            float3x3 F = o.SpinFrame();
+            float3 ax = F.c0, ay = F.c1, az = F.c2;
+            var sp = new float3[n];
+            for (int i = 0; i < n; i++) sp[i] = new float3(math.dot(pos[i], ax), math.dot(pos[i], ay), math.dot(pos[i], az));
+
+            // 1. sunlight per month
+            var Q = Insolation(sp, o, inp.starFlux);   // [month][vertex], W/m²
+            long tIns = sw.ElapsedMilliseconds;
+
+            // 2. temperature (sea level), then elevation
+            var lapse = new float[n];
+            for (int i = 0; i < n; i++) lapse[i] = LapseKPerKm * math.max(elevKm[i] - sea, 0f);
+            var T0 = EnergyBalance(Q, ocean, lapse, adj, inp, o);
+            var Tm = new float[Months][];
+            var Tann = new float[n]; var Twarm = new float[n]; var Tcold = new float[n];
+            for (int m = 0; m < Months; m++)
+            {
+                Tm[m] = new float[n];
+                for (int i = 0; i < n; i++) Tm[m][i] = T0[m][i] - LapseKPerKm * math.max(elevKm[i] - sea, 0f);
+            }
+            for (int i = 0; i < n; i++)
+            {
+                float sum = 0f, hi = float.MinValue, lo = float.MaxValue;
+                for (int m = 0; m < Months; m++) { float v = Tm[m][i]; sum += v; hi = math.max(hi, v); lo = math.min(lo, v); }
+                Tann[i] = sum / Months; Twarm[i] = hi; Tcold[i] = lo;
+            }
+            long tTemp = sw.ElapsedMilliseconds;
+
+            // 3–4. circulation and moisture per season (two passes through the year; the second is kept)
+            int cells = o.spinMode == SpinMode.TidallyLocked ? 1 : CellsPerHemisphere(o.RotationDays);
+            float spinSign = o.retrograde ? -1f : 1f;
+            float spacing = (float)math.sqrt(totalArea / n);
+            var seasonRain = new double[Seasons][];
+            var windSum = new float3[n];
+            var qv = new float[n]; var qn = new float[n];
+            var Ts = new float[n]; var wind = new float3[n]; var uplift = new float[n];
+            var upTri = new int[n]; var upW = new float3[n]; var climb = new float[n];
+            var soil = new float[n]; for (int i = 0; i < n; i++) soil[i] = 0.5f * SoilCapacity;
+            // storm mixing: per-vertex diffusivity (spin-frame latitude shape; uniform on a locked planet), applied
+            // implicitly every DiffuseEverySteps steps; a step is the time to cross one mesh spacing at BaseWindMs
+            var eddyK = new float[n];
+            float kScale = EddyDiffusivity1Bar * math.clamp(inp.pressureBar, 0.1f, 3f);
+            for (int i = 0; i < n; i++)
+            {
+                float sl = math.clamp(sp[i].y, -1f, 1f);
+                float storm = o.spinMode == SpinMode.TidallyLocked ? 1f : 4f * sl * sl * (1f - sl * sl);   // sin²(2·lat)
+                eddyK[i] = kScale * (EddyTropicsShare + (1f - EddyTropicsShare) * storm);
+            }
+            float stepSeconds = spacing * 1000f / BaseWindMs;
+            float diffW = DiffuseEverySteps * stepSeconds / (R * 1000f * R * 1000f) / math.sqrt(3f);   // × (k_i + k_j)/2 per edge
+            var cgq = new CgWork(n); var qrhs = new float[n];
+            for (int cycle = 0; cycle < 2; cycle++)
+                for (int se = 0; se < Seasons; se++)
+                {
+                    for (int i = 0; i < n; i++) Ts[i] = (Tm[3 * se][i] + Tm[3 * se + 1][i] + Tm[3 * se + 2][i]) / 3f;
+                    Circulation(sp, ax, ay, az, Ts, area, o, cells, spinSign, wind, uplift);
+                    if (cycle == 1) for (int i = 0; i < n; i++) windSum[i] += wind[i];
+                    System.Threading.Tasks.Parallel.For(0, n, i =>
+                    {
+                        float3 p = pos[i];
+                        float speed = math.length(wind[i]);
+                        float3 dir = speed > 1e-4f ? wind[i] / speed : float3.zero;
+                        float step = spacing * math.max(speed / BaseWindMs, 0.2f) / R;
+                        float3 q = math.normalize(p - dir * step);
+                        if (!geo.Locate(q, out upTri[i], out upW[i])) { upTri[i] = -1; return; }
+                        int a = tri[upTri[i] * 3], b = tri[upTri[i] * 3 + 1], c = tri[upTri[i] * 3 + 2];
+                        float hUp = upW[i].x * math.max(elevKm[a], sea) + upW[i].y * math.max(elevKm[b], sea) + upW[i].z * math.max(elevKm[c], sea);
+                        climb[i] = math.max(math.max(elevKm[i], sea) - hUp, 0f);
+                    });
+                    int steps = cycle == 0 && se == 0 ? FirstSeasonSteps : SeasonSteps;
+                    var rain = cycle == 1 ? (seasonRain[se] = new double[n]) : null;
+                    for (int it = 0; it < steps; it++)
+                    {
+                        bool acc = rain != null && it >= steps - AverageSteps;
+                        var src = qv; var dst = qn;
+                        System.Threading.Tasks.Parallel.For(0, n, i =>
+                        {
+                            float q = 0f;
+                            if (upTri[i] >= 0)
+                            {
+                                int t = upTri[i]; float3 w = upW[i];
+                                q = w.x * src[tri[t * 3]] + w.y * src[tri[t * 3 + 1]] + w.z * src[tri[t * 3 + 2]];
+                            }
+                            float T = Ts[i];
+                            float qs = math.exp(0.07f * (T - 288f));
+                            if (ocean[i]) q += (T > FreezeK ? OceanUptake : 0.1f * OceanUptake) * math.max(qs - q, 0f);
+                            float U = uplift[i];
+                            float rate = BaseRain * (1f + 1.5f * math.max(U, 0f)) * (1f - 0.7f * math.max(-U, 0f))
+                                         + math.min(ClimbRainPerKm * climb[i], 0.6f);
+                            float r = math.min(q * math.saturate(rate) + ExcessRain * math.max(q - qs, 0f), q);
+                            q -= r;
+                            if (!ocean[i])
+                            {
+                                // soil bucket: rain in, evaporation out (by wetness and how far the air is from
+                                // saturation), overflow runs off, slow drainage
+                                float W = soil[i] + r;
+                                float beta = math.saturate(W / SoilCapacity);
+                                float et = math.min(LandEvapFactor * OceanUptake * (T > 273.15f ? 1f : FrozenSoilEvap)
+                                                    * beta * math.max(qs - q, 0f), W);
+                                q += et;
+                                soil[i] = math.min(W - et, SoilCapacity) * (1f - SoilDrainPerStep);
+                            }
+                            dst[i] = q;
+                            if (acc) rain[i] += r;
+                        });
+                        qv = dst; qn = src;
+                        if ((it + 1) % DiffuseEverySteps == 0) DiffuseMoisture(adj, eddyK, diffW, qv, qrhs, cgq);
+                    }
+                }
+            // calibration to a global yearly mean
+            double sumRain = 0;
+            for (int se = 0; se < Seasons; se++) for (int i = 0; i < n; i++) sumRain += seasonRain[se][i] * area[i];
+            double meanRain = sumRain / Seasons / math.max(totalArea, 1e-9);
+            float target = inp.liquidWaterKm3 > 0f
+                ? EarthPrecipMmYr * math.exp(PrecipPerK * (inp.meanTempK - 288f)) * math.min(1f, oceanFrac / 0.3f) : 0f;
+            float scale = meanRain > 0 ? (float)(target / meanRain) : 0f;
+            var precip = new float[n]; var precipS = new float4[n]; var windMean = new float3[n];
+            for (int i = 0; i < n; i++)
+            {
+                var v = new float4((float)seasonRain[0][i], (float)seasonRain[1][i], (float)seasonRain[2][i], (float)seasonRain[3][i]) * scale;
+                precipS[i] = v; precip[i] = math.csum(v) / Seasons; windMean[i] = windSum[i] / Seasons;
+            }
+            long tMoist = sw.ElapsedMilliseconds;
+
+            // 5. ice sheets: snow against melt, only if some land month is cold enough to snow
+            float coldestLand = float.MaxValue;
+            for (int i = 0; i < n; i++) if (!ocean[i]) coldestLand = math.min(coldestLand, Tcold[i]);
+            float[] ice = null;
+            if (coldestLand < RainAllK)
+            {
+                ice = new float[n];
+                float years = math.max(o.yearLengthDays, 1f) / 365.25f;       // the planet's year in Earth years
+                float daysPerMonth = math.max(o.yearLengthDays, 1f) / Months;
+                for (int i = 0; i < n; i++)
+                {
+                    if (ocean[i]) continue;
+                    double snow = 0, melt = 0;                                  // mm water over one planet year
+                    for (int m = 0; m < Months; m++)
+                    {
+                        float T = Tm[m][i];
+                        float pMonth = precipS[i][m / 3] * years / Months;
+                        snow += pMonth * math.saturate((RainAllK - T) / (RainAllK - SnowAllK));
+                        melt += DegreeDayFactor * PositiveDegreeDays(T - 273.15f, DegreeDaySigmaK, daysPerMonth);
+                    }
+                    ice[i] = math.saturate((float)((snow - melt) / years / IceFullBalanceMmYr));
+                }
+            }
+            return new Result
+            {
+                temperatureK = Tann, warmestMonthK = Twarm, coldestMonthK = Tcold, precipitationMmYr = precip,
+                precipitationSeasonMmYr = precipS, windMs = windMean, iceFraction = ice, seaLevelKm = sea, cells = cells,
+                insolationMs = tIns, temperatureMs = tTemp - tIns, moistureMs = tMoist - tTemp
+            };
+        }
+
+        // ------------------------------------------------------------------ sunlight
+        /// <summary>Mean sunlight per month (12 bins of the year from the northern spring equinox) at each vertex, W/m²
+        /// on a horizontal surface. sp = vertex positions in the spin frame.</summary>
+        public static float[][] Insolation(float3[] sp, OrbitSpin o, float starFlux)
+        {
+            int n = sp.Length;
+            var Q = new float[Months][];
+            float e = math.clamp(o.eccentricity, 0f, 0.95f);
+            float eps = math.radians(math.clamp(o.axialTiltDeg, 0f, 90f));
+            float lp = math.radians(o.periapsisSolarLongitudeDeg);
+            float year = math.max(o.yearLengthDays, 1f);
+            float S = SolarConstant * starFlux * math.sqrt(1f - e * e);    // so the yearly mean is SolarConstant × starFlux
+            // time (days from periapsis) of the northern spring equinox: solar longitude 0 ⇒ true anomaly −lp
+            float t0 = MeanAnomalyOfTrue(-lp, e) / (2f * math.PI) * year;
+            bool fast = o.spinMode == SpinMode.Free && o.RotationDays < year / 20f;
+            int sub = fast ? 6 : 48, cyc = fast ? 1 : o.CycleYears;
+            float rotRate = 2f * math.PI / math.max(o.RotationDays, 1e-3f) * (o.retrograde ? -1f : 1f);   // rad/day
+            float ra0 = RightAscension(TrueAnomaly(0f, e, year) + lp, eps);
+            for (int m = 0; m < Months; m++)
+            {
+                var q = Q[m] = new float[n];
+                for (int k = 0; k < cyc; k++)
+                    for (int j = 0; j < sub; j++)
+                    {
+                        float t = t0 + (m + (j + 0.5f) / sub) * year / Months + k * year;
+                        float nu = TrueAnomaly(t, e, year);
+                        float rf = (1f + e * math.cos(nu)) / (1f - e * e);
+                        float flux = S * rf * rf;
+                        float ls = nu + lp;
+                        float dec = math.asin(math.sin(eps) * math.sin(ls));
+                        float w = 1f / (sub * cyc);
+                        if (fast)
+                        {
+                            float sd = math.sin(dec), cd = math.cos(dec);
+                            System.Threading.Tasks.Parallel.For(0, n, i =>
+                            {
+                                float sl = math.clamp(sp[i].y, -1f, 1f), cl = math.sqrt(math.max(1f - sl * sl, 0f));
+                                float x = -sl * sd / math.max(cl * cd, 1e-6f);
+                                float h0 = x <= -1f ? math.PI : x >= 1f ? 0f : math.acos(x);
+                                q[i] += w * flux / math.PI * (h0 * sl * sd + cl * cd * math.sin(h0));
+                            });
+                        }
+                        else
+                        {
+                            // longitude under the star: its right ascension minus the planet's turn; 0 at periapsis
+                            float alpha = RightAscension(ls, eps) - ra0 - rotRate * (t - 0f);
+                            float3 sdir = new float3(math.cos(dec) * math.cos(alpha), math.sin(dec), math.cos(dec) * math.sin(alpha));
+                            System.Threading.Tasks.Parallel.For(0, n, i => q[i] += w * flux * math.max(math.dot(sp[i], sdir), 0f));
+                        }
+                    }
+            }
+            return Q;
+        }
+
+        static float RightAscension(float ls, float eps) => math.atan2(math.cos(eps) * math.sin(ls), math.cos(ls));
+
+        /// <summary>True anomaly at time t (days from periapsis): Kepler's equation by Newton's method.</summary>
+        public static float TrueAnomaly(float t, float e, float year)
+        {
+            double M = 2.0 * math.PI_DBL * (t / year - math.floor(t / year)), E = e < 0.8 ? M : math.PI_DBL;
+            for (int k = 0; k < 30; k++) E -= (E - e * math.sin(E) - M) / (1.0 - e * math.cos(E));
+            return (float)(2.0 * math.atan2(math.sqrt(1.0 + e) * math.sin(E / 2.0), math.sqrt(1.0 - e) * math.cos(E / 2.0)));
+        }
+
+        static float MeanAnomalyOfTrue(float nu, float e)
+        {
+            float E = 2f * math.atan2(math.sqrt(1f - e) * math.sin(nu / 2f), math.sqrt(1f + e) * math.cos(nu / 2f));
+            float M = E - e * math.sin(E);
+            return M < 0f ? M + 2f * math.PI : M;
+        }
+
+        // ------------------------------------------------------------------ temperature
+        /// <summary>Monthly sea-level temperature per vertex, K: a repeating year of the energy balance, the outgoing
+        /// radiation's offset adjusted so the area-weighted yearly mean is inp.meanTempK.</summary>
+        static float[][] EnergyBalance(float[][] Q, bool[] ocean, float[] lapseK, MeshAdjacency adj, FormationClimateInputs inp, OrbitSpin o)
+        {
+            // Per vertex (unit-sphere area a): a·C·dT/dt = a·(absorbed − OLR) + w·Σ(T_j − T_i). On an equilateral mesh the
+            // cotangent Laplacian weight is 1/√3 per edge, so w = D/√3 whatever the resolution (D in W/m²/K, the
+            // energy-balance-model diffusion on the unit sphere). Each month is one implicit step, solved by
+            // preconditioned conjugate gradients (the matrix is symmetric positive definite). Diffusion conserves the
+            // area-weighted sum, so the outgoing-radiation offset calibrates the global mean exactly.
+            // Ice-albedo feedback: snow and ice (surface temperature, after the lapse rate, below freezing) reflect more
+            // sunlight, which is what makes the poles of an Earth-like planet as cold as they are.
+            int n = ocean.Length;
+            var a = adj.vertexArea;
+            double totalA = 0; for (int i = 0; i < n; i++) totalA += a[i];
+            float dt = math.max(o.yearLengthDays, 1f) * 86400f / Months;
+            float w = math.max(Diffusion1Bar * inp.pressureBar, MinDiffusion) / math.sqrt(3f);
+            float absorb = 1f - inp.albedo;
+            var Qmean = new float[n];
+            for (int m = 0; m < Months; m++) for (int i = 0; i < n; i++) Qmean[i] += Q[m][i] / Months;
+            double meanQ = 0; for (int i = 0; i < n; i++) meanQ += Qmean[i] * a[i]; meanQ /= totalA;
+            float A = (float)(absorb * meanQ) - OlrB * (inp.meanTempK - 273.15f);   // OLR = A + B·(T − 273.15)
+
+            var cdt = new float[n]; var rhs = new float[n];
+            var T = new float[n]; for (int i = 0; i < n; i++) T[i] = inp.meanTempK;
+            var cg = new CgWork(n);
+
+            // 1. the yearly-mean steady state (no storage term) as the starting point, the offset recalibrated as the
+            // ice cover settles
+            for (int round = 0; round < 6; round++)
+            {
+                for (int i = 0; i < n; i++)
+                {
+                    cdt[i] = 0f;
+                    rhs[i] = a[i] * ((absorb - IceAlbedo(T[i] - lapseK[i])) * Qmean[i] - A + OlrB * 273.15f);
+                }
+                SolveImplicit(adj, a, cdt, w, rhs, T, cg, 400);
+                double m0 = 0; for (int i = 0; i < n; i++) m0 += T[i] * a[i];
+                A -= OlrB * (inp.meanTempK - (float)(m0 / totalA));
+            }
+
+            // 2. two years of monthly implicit steps from the steady state; the second is kept
+            var outT = new float[Months][]; for (int m = 0; m < Months; m++) outT[m] = new float[n];
+            for (int year = 0; year < SpinUpYears; year++)
+                for (int m = 0; m < Months; m++)
+                {
+                    var Qm = Q[m];
+                    for (int i = 0; i < n; i++)
+                    {
+                        float C = ocean[i] && T[i] > FreezeK ? OceanHeatCapacity : LandHeatCapacity;
+                        cdt[i] = C / dt;
+                        rhs[i] = a[i] * (cdt[i] * T[i] + (absorb - IceAlbedo(T[i] - lapseK[i])) * Qm[i] - A + OlrB * 273.15f);
+                    }
+                    SolveImplicit(adj, a, cdt, w, rhs, T, cg, 200);
+                    if (year == SpinUpYears - 1) System.Array.Copy(T, outT[m], n);
+                }
+            // the remaining offset (from the seasonal ice cover and sea ice heat capacity) as a uniform shift
+            double mean = 0;
+            for (int m = 0; m < Months; m++) for (int i = 0; i < n; i++) mean += outT[m][i] * a[i];
+            float shift = inp.meanTempK - (float)(mean / (Months * totalA));
+            for (int m = 0; m < Months; m++) for (int i = 0; i < n; i++) outT[m][i] += shift;
+            return outT;
+        }
+
+        /// <summary>Storm mixing over DiffuseEverySteps steps, implicit: (a_i + Σ_j w_ij)·q_i − Σ_j w_ij·q_j = a_i·q_i(old),
+        /// w_ij = diffW·(k_i + k_j)/2 (cotangent weight on an equilateral mesh). Conserves the area-weighted total.</summary>
+        static void DiffuseMoisture(MeshAdjacency adj, float[] k, float diffW, float[] q, float[] rhs, CgWork g)
+        {
+            int n = q.Length; var a = adj.vertexArea;
+            var r = g.r; var z = g.z; var p = g.p; var Ap = g.q; var diag = g.diag;
+            for (int i = 0; i < n; i++)
+            {
+                float d = a[i];
+                for (int e = adj.start[i]; e < adj.start[i + 1]; e++) d += diffW * 0.5f * (k[i] + k[adj.nb[e]]);
+                diag[i] = d; rhs[i] = a[i] * q[i];
+            }
+            void Apply(float[] x, float[] y) => System.Threading.Tasks.Parallel.For(0, n, i =>
+            {
+                float xi = x[i], s = a[i] * xi;
+                for (int e = adj.start[i]; e < adj.start[i + 1]; e++) { int j = adj.nb[e]; s += diffW * 0.5f * (k[i] + k[j]) * (xi - x[j]); }
+                y[i] = s;
+            });
+            Apply(q, Ap);
+            double rz = 0, bb = 0;
+            for (int i = 0; i < n; i++) { r[i] = rhs[i] - Ap[i]; z[i] = r[i] / diag[i]; p[i] = z[i]; rz += (double)r[i] * z[i]; bb += (double)rhs[i] * rhs[i]; }
+            double tol = 1e-8 * bb;
+            for (int it = 0; it < 60; it++)
+            {
+                double rr = 0; for (int i = 0; i < n; i++) rr += (double)r[i] * r[i];
+                if (rr <= tol) break;
+                Apply(p, Ap);
+                double pq = 0; for (int i = 0; i < n; i++) pq += (double)p[i] * Ap[i];
+                if (pq <= 0) break;
+                float alpha = (float)(rz / pq); double rzNew = 0;
+                for (int i = 0; i < n; i++) { q[i] += alpha * p[i]; r[i] -= alpha * Ap[i]; z[i] = r[i] / diag[i]; rzNew += (double)r[i] * z[i]; }
+                float beta = (float)(rzNew / rz); rz = rzNew;
+                for (int i = 0; i < n; i++) p[i] = z[i] + beta * p[i];
+            }
+            for (int i = 0; i < n; i++) q[i] = math.max(q[i], 0f);
+        }
+
+        /// <summary>Extra planetary albedo of snow and ice cover: none above freezing, full IceAlbedoBoost 10 K below.</summary>
+        static float IceAlbedo(float surfaceK) => IceAlbedoBoost * math.smoothstep(273.15f, 263.15f, surfaceK);
+
+        sealed class CgWork
+        {
+            public readonly float[] r, z, p, q, diag;
+            public CgWork(int n) { r = new float[n]; z = new float[n]; p = new float[n]; q = new float[n]; diag = new float[n]; }
+        }
+
+        /// <summary>Solves (a·(cdt + B) + w·L)·T = rhs, L the graph Laplacian, by Jacobi-preconditioned conjugate
+        /// gradients from the current T. Sums are sequential (deterministic).</summary>
+        static void SolveImplicit(MeshAdjacency adj, float[] a, float[] cdt, float w, float[] rhs, float[] T, CgWork g, int maxIter)
+        {
+            int n = T.Length;
+            var r = g.r; var z = g.z; var p = g.p; var q = g.q; var diag = g.diag;
+            for (int i = 0; i < n; i++) diag[i] = a[i] * (cdt[i] + OlrB) + w * (adj.start[i + 1] - adj.start[i]);
+            Apply(adj, a, cdt, w, T, q);
+            double rz = 0, bb = 0;
+            for (int i = 0; i < n; i++) { r[i] = rhs[i] - q[i]; z[i] = r[i] / diag[i]; p[i] = z[i]; rz += (double)r[i] * z[i]; bb += (double)rhs[i] * rhs[i]; }
+            double tol = 1e-8 * bb;   // relative residual 1e-4
+            for (int it = 0; it < maxIter; it++)
+            {
+                double rr = 0; for (int i = 0; i < n; i++) rr += (double)r[i] * r[i];
+                if (rr <= tol) break;
+                Apply(adj, a, cdt, w, p, q);
+                double pq = 0; for (int i = 0; i < n; i++) pq += (double)p[i] * q[i];
+                if (pq <= 0) break;
+                float alpha = (float)(rz / pq);
+                double rzNew = 0;
+                for (int i = 0; i < n; i++) { T[i] += alpha * p[i]; r[i] -= alpha * q[i]; z[i] = r[i] / diag[i]; rzNew += (double)r[i] * z[i]; }
+                float beta = (float)(rzNew / rz); rz = rzNew;
+                for (int i = 0; i < n; i++) p[i] = z[i] + beta * p[i];
+            }
+        }
+
+        static void Apply(MeshAdjacency adj, float[] a, float[] cdt, float w, float[] x, float[] y)
+        {
+            System.Threading.Tasks.Parallel.For(0, x.Length, i =>
+            {
+                float xi = x[i], lap = 0f;
+                for (int k = adj.start[i]; k < adj.start[i + 1]; k++) lap += xi - x[adj.nb[k]];
+                y[i] = a[i] * (cdt[i] + OlrB) * xi + w * lap;
+            });
+        }
+
+        // ------------------------------------------------------------------ circulation
+        /// <summary>Surface wind (m/s, tangent, map frame) and uplift (−1 sinking … 1 rising) for a season with surface
+        /// temperature Ts. Rotating planets: bands of cells about the season's warmest latitude (spin frame); tidally
+        /// locked: one cell from the point under the star (the spin frame's +x).</summary>
+        static void Circulation(float3[] sp, float3 ax, float3 ay, float3 az, float[] Ts, float[] area, OrbitSpin o, int cells,
+                                float spinSign, float3[] wind, float[] uplift)
+        {
+            int n = sp.Length;
+            if (o.spinMode == SpinMode.TidallyLocked)
+            {
+                for (int i = 0; i < n; i++)
+                {
+                    float3 p = sp[i];
+                    float c = math.clamp(p.x, -1f, 1f);                       // cos(angle from the substellar point)
+                    float3 toward = new float3(1f, 0f, 0f) - p * c;           // along the surface toward it
+                    float len = math.length(toward);
+                    float3 v = len > 1e-6f ? toward / len * BaseWindMs * math.sqrt(math.max(1f - c * c, 0f)) : float3.zero;
+                    wind[i] = v.x * ax + v.y * ay + v.z * az;                 // back to the map frame
+                    uplift[i] = c;
+                }
+                return;
+            }
+            const int B = 36;
+            var sum = new double[B]; var wsum = new double[B];
+            for (int i = 0; i < n; i++)
+            {
+                int b = math.clamp((int)((math.asin(math.clamp(sp[i].y, -1f, 1f)) / math.PI + 0.5f) * B), 0, B - 1);
+                sum[b] += Ts[i] * area[i]; wsum[b] += area[i];
+            }
+            int best = B / 2; double bestT = double.MinValue;
+            for (int b = 0; b < B; b++) if (wsum[b] > 0 && sum[b] / wsum[b] > bestT) { bestT = sum[b] / wsum[b]; best = b; }
+            float itcz = math.clamp(((best + 0.5f) / B - 0.5f) * 180f, -80f, 80f);
+            for (int i = 0; i < n; i++)
+            {
+                float3 p = sp[i];
+                float lat = math.degrees(math.asin(math.clamp(p.y, -1f, 1f)));
+                float psi = lat >= itcz ? (lat - itcz) / (90f - itcz) * 90f : (lat - itcz) / (90f + itcz) * 90f;   // 0 at the rainy band
+                float band = math.min(math.abs(psi), 89.999f) / (90f / cells);
+                int k = math.min((int)band, cells - 1);
+                float shape = math.sin(math.PI * (band - k));
+                bool towardBand = (k & 1) == 0;
+                float sgn = psi >= 0f ? 1f : -1f;
+                float v = (towardBand ? -sgn : sgn) * 0.5f * BaseWindMs * shape;          // north (+) or south
+                float u = 2f * v * math.clamp(lat / 10f, -1f, 1f);                       // poleward → westerly, equatorward → easterly
+                float3 eg = GeographicEast(p);
+                float3 north = math.cross(eg, p);
+                float3 ws = u * spinSign * eg + v * north;
+                wind[i] = ws.x * ax + ws.y * ay + ws.z * az;
+                uplift[i] = math.cos(math.PI * cells * math.abs(psi) / 90f);
+            }
+        }
+
+        // ------------------------------------------------------------------ helpers
+        /// <summary>Expected positive degree-days in a period of the given days for a mean temperature T (°C) with
+        /// day-to-day standard deviation sigma (Calov &amp; Greve 2005).</summary>
+        public static float PositiveDegreeDays(float T, float sigma, float days)
+        {
+            float x = T / (math.SQRT2 * sigma);
+            return days * (sigma / math.sqrt(2f * math.PI) * math.exp(-x * x) + 0.5f * T * Erfc(-x));
+        }
+
+        static float Erfc(float x)
+        {
+            // Abramowitz & Stegun 7.1.26 (|error| < 1.5e-7)
+            float z = math.abs(x), t = 1f / (1f + 0.3275911f * z);
+            float y = t * (0.254829592f + t * (-0.284496736f + t * (1.421413741f + t * (-1.453152027f + t * 1.061405429f)))) * math.exp(-z * z);
+            return x >= 0f ? y : 2f - y;
+        }
+
+        /// <summary>The level (km) that holds volumeKm3 of water over the vertex elevations, each vertex standing for its
+        /// area (bisection; the same rule as the view's sea level on vertex elevations).</summary>
+        public static float SeaLevel(float[] elevKm, float[] areaKm2, float volumeKm3)
+        {
+            float lo = float.MaxValue, hi = float.MinValue;
+            foreach (float h in elevKm) { lo = math.min(lo, h); hi = math.max(hi, h); }
+            if (volumeKm3 <= 0f) return lo - 1f;
+            double Vol(double L) { double v = 0; for (int i = 0; i < elevKm.Length; i++) if (L > elevKm[i]) v += (L - elevKm[i]) * areaKm2[i]; return v; }
+            double a = lo, b = hi + 10.0;
+            while (Vol(b) < volumeKm3) b += 10.0;
+            for (int k = 0; k < 60; k++) { double m = 0.5 * (a + b); if (Vol(m) < volumeKm3) a = m; else b = m; }
+            return (float)(0.5 * (a + b));
+        }
+    }
+}

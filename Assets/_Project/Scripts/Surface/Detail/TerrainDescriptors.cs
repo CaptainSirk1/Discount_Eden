@@ -35,13 +35,19 @@ namespace PlanetGen.Surface.Detail
     [Serializable]
     public class TerrainDescriptorHeader
     {
-        public const string CurrentContractVersion = "0.2.0";   // Experimental until the detail pass is approved
+        public const string CurrentContractVersion = "0.4.0";   // 0.3.0: formation climate; 0.4.0: seasons, orbit, ice mass balance   // Experimental until the detail pass is approved
         public string contractVersion = CurrentContractVersion;
         /// <summary>The geology this was computed from (vertex order is the geology's).</summary>
         public int vertexCount;
         public string geologyStateHash;   // GeologicalHeader.stateHash
         public float geologyTimeMyr;
         public int plateCount, featureCount;
+        /// <summary>Formation climate (FINAL_DETAIL_PASS.md §5): whether it is present, the sea level it used (km), its
+        /// global mean temperature (K), circulation cells per hemisphere, and whether an ice field exists.</summary>
+        public bool hasClimate;
+        public float climateSeaLevelKm, climateMeanTempK;
+        public int climateCells;
+        public bool hasIce;
     }
 
     /// <summary>
@@ -68,6 +74,18 @@ namespace PlanetGen.Surface.Detail
         /// <summary>Feature polylines on the unit sphere (ridges, transforms, fracture zones, trenches, arcs, ...).</summary>
         public List<TerrainFeature> features = new List<TerrainFeature>();
 
+        // ---- formation climate (§5): coarse annual means that shaped the terrain and drainage; not the gameplay climate
+        /// <summary>Mean annual temperature, K; and the warmest and coldest month's means, K.</summary>
+        public float[] climateTemperatureK, climateWarmestMonthK, climateColdestMonthK;
+        /// <summary>Mean annual precipitation, mm/yr; and the rate in each season (from the northern spring equinox:
+        /// northern spring, summer, autumn, winter), mm/yr.</summary>
+        public float[] climatePrecipitationMmYr;
+        public float4[] climatePrecipitationSeasonMmYr;
+        /// <summary>Prevailing surface wind, tangent vector, m/s.</summary>
+        public float3[] climateWindMs;
+        /// <summary>Land fraction under ice sheets (0 … 1); null when no ice is possible on the planet.</summary>
+        public float[] climateIceFraction;
+
         public int VertexCount => reliefAmplitudeKm?.Length ?? 0;
 
         public string Validate(int vertexCount)
@@ -77,7 +95,12 @@ namespace PlanetGen.Surface.Detail
                 ?? Check(fabricStrength, nameof(fabricStrength)) ?? Check(terrainStyle, nameof(terrainStyle))
                 ?? Check(spreadingRateMmYr, nameof(spreadingRateMmYr)) ?? Check(plate, nameof(plate))
                 ?? (plateEuler == null || plateEuler.Length != header.plateCount ? "plateEuler does not match plateCount" : null)
-                ?? (features == null || features.Count != header.featureCount ? "features do not match featureCount" : null);
+                ?? (features == null || features.Count != header.featureCount ? "features do not match featureCount" : null)
+                ?? (header.hasClimate ? Check(climateTemperatureK, nameof(climateTemperatureK))
+                    ?? Check(climateWarmestMonthK, nameof(climateWarmestMonthK)) ?? Check(climateColdestMonthK, nameof(climateColdestMonthK))
+                    ?? Check(climatePrecipitationSeasonMmYr, nameof(climatePrecipitationSeasonMmYr))
+                    ?? Check(climatePrecipitationMmYr, nameof(climatePrecipitationMmYr)) ?? Check(climateWindMs, nameof(climateWindMs)) : null)
+                ?? (header.hasIce ? Check(climateIceFraction, nameof(climateIceFraction)) : null);
         }
     }
 
@@ -118,6 +141,16 @@ namespace PlanetGen.Surface.Detail
             w.Add("features.start", SectionType.Int, start);
             w.Add("features.points", SectionType.Float3, pts);
             w.Add("features.rate", SectionType.Float, rate);
+            if (d.header.hasClimate)
+            {
+                w.Add("climate.temperatureK", SectionType.Float, d.climateTemperatureK);
+                w.Add("climate.warmestMonthK", SectionType.Float, d.climateWarmestMonthK);
+                w.Add("climate.coldestMonthK", SectionType.Float, d.climateColdestMonthK);
+                w.Add("climate.precipitationSeasonMmYr", SectionType.Float4, d.climatePrecipitationSeasonMmYr);
+                w.Add("climate.precipitationMmYr", SectionType.Float, d.climatePrecipitationMmYr);
+                w.Add("climate.windMs", SectionType.Float3, d.climateWindMs);
+                if (d.header.hasIce) w.Add("climate.iceFraction", SectionType.Float, d.climateIceFraction);
+            }
             w.Write(path, Magic, FormatVersion);
         }
 
@@ -149,6 +182,16 @@ namespace PlanetGen.Surface.Detail
                 var f = new TerrainFeature { type = (FeatureType)type[i], polarity = unchecked((sbyte)pol[i]), plateA = pl[2 * i], plateB = pl[2 * i + 1] };
                 for (int k = start[i]; k < start[i + 1]; k++) { f.points.Add(pts[k]); f.rate.Add(rate[k]); }
                 d.features.Add(f);
+            }
+            if (d.header.hasClimate)
+            {
+                d.climateTemperatureK = r.Get<float>("climate.temperatureK", SectionType.Float);
+                d.climateWarmestMonthK = r.Get<float>("climate.warmestMonthK", SectionType.Float);
+                d.climateColdestMonthK = r.Get<float>("climate.coldestMonthK", SectionType.Float);
+                d.climatePrecipitationSeasonMmYr = r.Get<float4>("climate.precipitationSeasonMmYr", SectionType.Float4);
+                d.climatePrecipitationMmYr = r.Get<float>("climate.precipitationMmYr", SectionType.Float);
+                d.climateWindMs = r.Get<float3>("climate.windMs", SectionType.Float3);
+                if (d.header.hasIce) d.climateIceFraction = r.Get<float>("climate.iceFraction", SectionType.Float);
             }
             string err = d.Validate(d.header.vertexCount);
             if (err != null) throw new InvalidDataException("detail file is inconsistent: " + err);

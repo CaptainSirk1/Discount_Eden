@@ -22,6 +22,10 @@ namespace PlanetGen.Surface
             }
             EditorGUILayout.LabelField("Settings", EditorStyles.boldLabel);
             FoldoutInspector.DrawGroupedProperties(serializedObject, "Environment");
+            if (env.eccentricity > 0f)
+                EditorGUILayout.HelpBox($"Oval orbit (eccentricity {env.eccentricity:0.###}): the star's warmth swings over the " +
+                                        "year, adding to the tilt's seasons. This makes the game harder, since life must survive " +
+                                        "the whole year. Set it to 0 for a circular orbit.", MessageType.Warning);
 
             EditorGUILayout.Space();
             EditorGUILayout.LabelField("Derived (read-only)", EditorStyles.boldLabel);

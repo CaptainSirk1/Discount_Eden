@@ -208,9 +208,9 @@ Still **Open**: what the detailing pass produces and saves.
   - `world.json`: readable manifest (name, creation time, format, contract and generation versions, seed, time,
     files). Written last, so a folder without it is an incomplete save.
   - `geology.bin`: the geological snapshot. Written once, never changed.
-  - `environment.json`: the Surface system's physical settings (`EnvironmentSettings`); view-only settings are not
+  - `environment.json`: the Surface system's physical settings (`EnvironmentSettings`, version 2 since 2026-12-11: orbit and spin settings added, older files migrate on load); view-only settings are not
     saved.
-  - `detail.bin` (added 2026-12-11, Experimental): the final detailing pass's terrain descriptors, fitted plates and feature polylines, in the same
+  - `detail.bin` (added 2026-12-11, Experimental): the final detailing pass's terrain descriptors, fitted plates and feature polylines, and (contract 0.4.0) the formation climate (yearly mean, warmest and coldest month, seasonal precipitation, wind, ice), in the same
     section container (`SectionWriter`, magic `DEDETAIL`). See `Docs/World/FINAL_DETAIL_PASS.md` §4.2.1–4.2.2.
   - `terrain.json` (added 2026-12-11): the Surface system's terrain settings (`TerrainSettings`), which fix the shared
     elevation function and so the coastlines; its version selects the function (2 since 2026-12-11, needs detail.bin). See `Docs/World/FINAL_DETAIL_PASS.md` §3.1, §4.2.3.

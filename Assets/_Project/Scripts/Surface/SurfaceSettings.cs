@@ -271,6 +271,9 @@ namespace PlanetGen.Surface
             }
         }
     }
+    /// <summary>How the planet turns relative to its orbit. Stored in environment.json: append, never renumber.</summary>
+    public enum SpinMode { Free = 0, TidallyLocked = 1, Resonance3To2 = 2 }
+
     /// <summary>
     /// The physical environment settings of a saved world (environment.json), owned by the Surface system. View-only
     /// settings (exposure, exaggeration, mist strength and so on) are not part of it. Units as on
@@ -279,9 +282,23 @@ namespace PlanetGen.Surface
     [Serializable]
     public struct EnvironmentSettings
     {
-        public const int CurrentVersion = 1;
+        /// <summary>2 (2026-12-11): orbit and spin settings; tilt 0 … 90 with a separate backwards-spin flag.</summary>
+        public const int CurrentVersion = 2;
         public int version;
         public float surfaceGravity, dayLengthHours, axialTiltDeg, atmosphereLossPercentPerGyr;
+        public float yearLengthDays, eccentricity, periapsisSolarLongitudeDeg;
+        public SpinMode spinMode;
+        public bool retrogradeSpin;
+        public float poleLatitudeDeg, poleLongitudeDeg, facingLongitudeDeg;
+
+        /// <summary>The orbit and spin defaults (Earth-like; pole at the map's north pole), for settings saved before
+        /// version 2.</summary>
+        public EnvironmentSettings WithOrbitDefaults()
+        {
+            yearLengthDays = 365.25f; eccentricity = 0f; periapsisSolarLongitudeDeg = 283f; spinMode = SpinMode.Free;
+            poleLatitudeDeg = 90f; poleLongitudeDeg = 0f; facingLongitudeDeg = 0f;
+            return this;
+        }
         public float waterInventoryEarthOceans;
         public AtmospherePreset atmospherePreset;
         public float surfacePressureBar;

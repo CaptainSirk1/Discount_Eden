@@ -506,11 +506,29 @@ namespace PlanetGen.Tectonics.MeshSim
             _spinTurns -= System.Math.Floor(_spinTurns);
             // the surface turns eastward: from +X toward +Z (the flat map's longitude atan2(z, x)), which is a negative
             // angle about +Y in Unity's left-handed frame
-            var rot = Quaternion.AngleAxis(-(float)(_spinTurns * 360.0), Vector3.up);
+            var rot = ComposeDisplayRotation();
             if (rot == DisplayRotation) return false;
             DisplayRotation = rot;
             ApplyDisplayRotation();
             return true;
+        }
+
+        Quaternion _displayOrientation = Quaternion.identity, _displayAxisTilt = Quaternion.identity; float _displaySpinSign = 1f;
+
+        Quaternion ComposeDisplayRotation()
+            => _displayAxisTilt * Quaternion.AngleAxis(-(float)(_spinTurns * 360.0) * _displaySpinSign, Vector3.up) * _displayOrientation;
+
+        /// <summary>Display only (no effect on the simulation or its data). orientation turns the drawn geography so the
+        /// chosen pole is the spin axis (+Y); the spin turns about that axis (backwards when retrograde); axisTilt then
+        /// tilts the axis away from the planet object's +Y (the orbit's normal), as the axial tilt. Set by the Surface
+        /// system from its orbit and spin settings (Docs/World/FINAL_DETAIL_PASS.md §5).</summary>
+        public void SetDisplayOrientation(Quaternion axisTilt, Quaternion orientation, bool retrograde)
+        {
+            float sign = retrograde ? -1f : 1f;
+            if (orientation == _displayOrientation && axisTilt == _displayAxisTilt && sign == _displaySpinSign) return;
+            _displayOrientation = orientation; _displayAxisTilt = axisTilt; _displaySpinSign = sign;
+            DisplayRotation = ComposeDisplayRotation();
+            ApplyDisplayRotation();
         }
 
         void ApplyDisplayRotation()

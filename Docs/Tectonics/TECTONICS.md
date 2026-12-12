@@ -749,7 +749,8 @@ as last time, and evaluation order is unchanged.
 - Inspector: "View: spin" in the View row of the planet's control box (with the Surface atmosphere toggle).
 - Neither is read by the simulation; state hashes are unaffected.
 - The spin is a viewport convenience on real time: it ignores pause and playback speed and does not rewind. It is
-  separate from the planet's physical day length.
+  separate from the planet's physical day length, but changing the day length sets it to match, and it turns about
+  the planet's tilted axis (2026-12-11, `Docs/World/FINAL_DETAIL_PASS.md` §5.1).
 - Design and verification: `Docs/Surface/CLOUDS.md` §2.4, §3.4 and step 2.
 
 The design, as agreed with the user on 2026-12-08:
