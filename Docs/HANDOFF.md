@@ -1,117 +1,122 @@
-# Handoff — 2026-12-10
+# Handoff — 2026-12-12
 
-A temporary note for the next chat; overwrite it at the next handoff. Read `CLAUDE.md` and the system docs first:
-`Docs/Tectonics/TECTONICS.md`, `Docs/Surface/SURFACE_COMPOSITION.md`, `Docs/Surface/CLOUDS.md` and
-`Docs/Surface/ATMOSPHERE_VIEW.md` hold the durable decisions and results. This note covers only the work since the
-last handoff (2026-12-09), the current state, and what is waiting on the user.
+A temporary note for the next chat; overwrite it at the next handoff. Read `CLAUDE.md` first, then
+`Docs/World/FINAL_DETAIL_PASS.md` (the active work), `Docs/Tectonics/GEOLOGICAL_OUTPUT.md` (contract, saves) and
+`Docs/Tectonics/TECTONICS.md`. Those hold the durable decisions and results; this note covers the state, what comes
+next, and practical notes.
 
 ## State
 
-- Branch `main`. Last commit `d8765a6` ("Geography map on demand instead of recorded over the run"). The working tree
-  is clean apart from this file.
-- The Planet in `TectonicsSandbox.unity` has the atmosphere view on: strength 0.7, height exaggeration 1, steam over
-  the basins 1, mist 1. The `PlanetClouds` component is gone.
-- Commit only when the user asks.
+- Branch `main`, last commit `a7bea53` ("Detail pass: surface look, margin-aware erosion and shelves, snow and ice
+  fixes"). Commit only when the user asks; never commit `Assets/_Project/Scenes/TectonicsSandbox.unity` or
+  `Discount_Eden.slnx` unless told to.
+- **Uncommitted scene changes** are showcase settings I wrote, waiting on the user (keep or restore):
 
-## Done since 2026-12-09
+  | Setting | Before | Now |
+  |---|---|---|
+  | seed | 86472 | 31415 |
+  | targetVertexCount | 18386 | 23000 |
+  | animMyrPerSecond | 100 | 1000 |
+  | axialTiltDeg | 78.2 | 23.44 |
+  | overrideEquilibrium / equilibriumSurfaceTemperatureC | off / 15 | on / 14 |
+  | eccentricity | 0.0167 | 0 |
 
-1. **Timeline, checkpoints, rewind and the faster strength solve.** Committed (`bd9af8b`), as asked in the last
-   handoff.
-2. **Performance** (TECTONICS.md):
-   - Step profile: the strength solve is ~2/3 of the step time at 20k vertices.
-   - Solver iteration sweep: fewer than 40 iterations softens the plates.
-   - `strengthSolveWarmStart`: ~1.7× faster at 20 iterations, but visibly lower damage. Opt-in, off by default
-     (`ceef4e9`).
-   - Topology: repeat flip/split sweeps visit only the triangles changed in the previous sweep. Bit-identical;
-     23.7 → 12.0 ms per step at ~25k vertices (`89fe32e`).
-3. **Planet parameters** (CLOUDS.md steps 1–2, `61ce5f1`):
-   - Settings: surface gravity (with a plausible range from the radius and water inventory), day length, axial tilt,
-     atmosphere loss (stored only).
-   - Derived readouts: mass, density, core and water fractions, escape velocity, scale height.
-   - Gravity feeds the climate.
-   - A real-time visual spin (viewport only) and seasons.
-   - Fixed: "JobTempAlloc" leak warnings during animation.
-4. **Cloud overlay: built, then dropped** (user decision 2026-12-10).
-   - CLOUDS.md steps 3–5: a geography track, GPU circulation and moisture fields, a flow-map cloud shell.
-   - The user's verdict: awkward seams, and it "doesn't really serve the scene at this stage". The code was removed
-     in `cdce337`; the last version is in `a029d8f`.
-   - The user's direction for later (Open, after tectonics): a more sophisticated climate/weather simulation run in
-     the background once the player has chosen the final planet, perhaps with generated weather saved and replayed.
-     Unsolved: making replayed weather seamless, and adapting it as terraforming changes the climate. My suggestion,
-     not decided: short looping weather loops per climate state, blended as the climate moves.
-5. **Atmosphere view** (ATMOSPHERE_VIEW.md, `a029d8f`). Experimental; the user is happy with it ("looks incredible").
-   - A tint from composition, pressure and gravity: Rayleigh scattering, plus sulfate, organic and steam hazes. The
-     displayed optical depth is softly capped, so a thick atmosphere stays a tinted veil. The shell is at true scale
-     by default.
-   - A steam blanket over the whole future ocean basin. It forms before the basins reach boiling, so the oceans no
-     longer pop in. It clears from the margins as the oceans fill. The user likes that the planet is all white for a
-     while before the continents emerge.
-   - Patchy drifting mist on top.
-   - The "Atmosphere" toggle sits in the planet inspector's View row
-     (`PlanetTectonicsMeshEditor.DrawViewToggles` hook; was `DrawViewControls` until 2026-12-11).
-6. **Geography map on demand** (`d8765a6`; CLOUDS.md step 3, "Superseded").
-   - `PlanetEnvironment.TryBuildGeography(out map, out timeMyr)` builds a 128×64 map (elevation, water depth,
-     temperature) of the current simulation state, for a later climate/weather system.
-   - It works only while the simulation is paused, finished or stepped. While a run animates, tectonic jobs are always
-     in flight and it returns false.
+- **Elevation function version 4** is current: new planets get erosion and margins. Saved worlds keep their version.
+- **Saved worlds** (`Application.persistentDataPath/Worlds`): "Showcase 31415 (Earth-like)" is the test planet
+  (25,794 vertices, 4000 Myr, saved at version 3, before the erosion and snow fixes, so it shows the old icy
+  climate). Four older version 2 test worlds are also there; the user may delete them.
+
+## Done since 2026-12-10 (see the docs for details)
+
+- "Proceed with this Planet", save and load, geological contract v1, `lastOrogenyMyr`, contract sampler
+  (`1380c4a`, `6ebdeb1`; GEOLOGICAL_OUTPUT.md).
+- Collapsible inspector, final-planet control box, geography and climate maps in the flat map overlay (`6ebdeb1`).
+- Final detailing pass (FINAL_DETAIL_PASS.md):
+  - shared elevation function, versions 1–4: base, feature profiles, ocean provinces, smooth warped base, erosion
+    (§3, §4.2.3, §3.2, §4.3);
+  - plates fitted to the final velocities, boundary features (ridges, transforms, fracture zones, trenches, arcs,
+    collision crests, rifts), terrain descriptors (§4.2);
+  - formation climate with orbit and spin, seasons, moisture transport and ice mass balance (§5.1), and the snow and
+    ice fixes of 2026-12-12 (§5.1.1);
+  - surface look from orbit: sun-angle shading, shelf tint, abiotic surface cover (§5.2);
+  - erosion and continental margins (§4.3): margin types, passive-margin stretching, erosion toward sea level,
+    downhill sediment routing, deposition by margin type, sea level solved with it.
+
+## Next steps for the detail pass (suggested order)
+
+1. **Hydrology** (FINAL_DETAIL_PASS.md §6; the user's decisions are in §6.1–6.2). The design is Proposed, not
+   approved: present a concrete plan before building. Fixed requirements from the user:
+   - rivers stay where they are whatever the gameplay climate does; climate changes only discharge and water level;
+   - no new lakes appear from a wetter climate, but generation does create lakes, including terminal lakes, wherever
+     downhill flow is interrupted;
+   - finer LODs add tributaries as river splines nested in the coarse network (core tributaries high up, erosion
+     texture at the bottom); every decision may use only coarser-level data, so separately generated regions agree;
+     an impact crater holding a terminal lake is the rare fallback for a genuine conflict;
+   - the largest rivers mainly define macro basins; their exact path is worked out at finer LODs;
+   - routes extend across the continental shelf (sea level can fall).
+
+   Building blocks already there: the priority flood and downhill routing in `MarginErosion.cs` (to be replaced by
+   the hydrology's own receivers, catchment and basin ids); the formation climate's precipitation; the shared
+   elevation function. Design questions to raise: the stored fields and their format (a new `detail.bin` section,
+   contract 0.6.0, and probably elevation function version 5 if valleys are carved); whether valley carving uses a
+   stream-power rule on the mesh (§6 step 4, which named a field `erosionAdjustKm`; margins now store
+   `margins.crustChangeKm`, so decide whether to extend that or add a separate field); how trunks are stored as
+   corridors; lake extents and whether a terminal lake may rise to a stored maximum (§9 question 3); and whether the
+   mesh needs refining first (§9 question 6). Hydrology should then feed the sediment routing (deltas at real
+   mouths).
+2. **Coastlines** (§7): shelves drawn finer than the mesh (from distance to the coast, as the ocean depth comes from
+   distance to the ridge), deltas, fjords where ice reached the coast, narrow rift seas. At the current mesh spacing
+   the shelf is one vertex wide and barely shows from orbit.
+3. **Mountain texture:** ridge-shaped noise along the orogen grain, later replaced by hydrology's valleys (a new
+   elevation function version).
+4. **Erosion in the tectonics preview:** the planet seen before Proceed is still uneroded, so coastlines change on
+   Proceed. The step needs the plate fit (~2.5 s with the descriptors), so only when paused or finished, or in the
+   background.
+5. **Cleanup:** the angular patterns from version 2's stretched grain noise (§3.2); the bright ring at the poles on
+   the seabed when the ocean is hidden (a view quirk, present before version 4).
 
 ## Waiting on the user
 
-1. **The next step.** Candidates from the `CLAUDE.md` priorities. The Natural visualization is now largely in place:
-   - **Historical preview selection** (my recommendation). The timeline already replays and rewinds. What's missing
-     is choosing a frame as the final planet: rewind to it, then freeze the simulation state as the selected planet.
-     That is also the hook for `TryBuildGeography` and the later climate/weather simulation. Design questions to
-     raise first:
-     - what "selected" means for persistence (it touches the manual save format, item 3);
-     - whether selection ends the simulation or allows branching.
-   - **Geological data export:** done 2026-12-11, including the sampler (`GeologySampler`; see item 3).
-   - **Accessible generation settings:** a user-facing settings layer over the tectonics and planet parameters.
-2. **Timeline budgets** (Open, carried over): `replayBudgetMB` 768 and `checkpointBudgetMB` 512. Are these right for
-   the 16 GB target?
-3. **Save format: decided and implemented 2026-12-11** (uncommitted). "Proceed with this Planet" (inspector, with a
-   confirmation) saves a world folder (`world.json`, `geology.bin`, `environment.json`) and shows the planet read
-   back from disk; "Load saved planet…" loads one. Verified by script; the user has not tried the button yet. Still
-   Open: what the final detailing pass contains (empty step for now). Details: `GEOLOGICAL_OUTPUT.md` §5.3.
-   Also new this session: `lastOrogenyMyr` (contract v1, passive, debug view `OrogenyAge`); contract v1 approved.
-4. **Approval of the draft docs:** `SURFACE_COMPOSITION.md` (architecture approved
-   2026-12-07, still marked DRAFT), `ATMOSPHERE_VIEW.md`.
-5. **Carried over; the docs record no decision on these:**
-   - Parameter audit proposals A, C/C′ and D (TECTONICS.md, "Parameter audit").
-   - Whether `TectonicsRuns/` is committed or git-ignored. In practice the runs are being committed.
-   - The old flicker trigger (low priority).
-6. **Atmosphere view, not yet checked:**
-   - other presets (Venus-, Mars- and methane-rich), so the haze colours are unseen;
-   - the view from inside the shell at close zoom;
-   - the separate GPU cost of the steam blanket.
+1. **Land area and freeboard** (§9 question 10). With erosion, the showcase planet's land is Earth-like in height but
+   covers ~20% of the surface (Earth ~29%), and the low sea level forces heavy crustal thinning (921 vertices at the
+   25 km floor). Options: more water by default, more continental crust from tectonics (needs the batch comparison),
+   or accept it. Measure several seeds first.
+2. **The scene's showcase settings:** keep or restore (table above).
+3. **Hydrology plan approval** before building (item 1 above).
+4. **Carried over:** timeline budgets (`replayBudgetMB` 768, `checkpointBudgetMB` 512); approval of
+   `SURFACE_COMPOSITION.md` and `ATMOSPHERE_VIEW.md`; parameter audit proposals A, C/C′ and D; whether
+   `TectonicsRuns/` is committed; the old flicker trigger.
 
 ## Notes
 
-- **A domain reload discards the simulation, the replay and the checkpoints.** Regenerate after a recompile:
-  `p.totalTimeMyr = 100; p.Generate(); p.totalTimeMyr = 4000;`. To get replay frames, use
-  `p.StartAnimation()` instead (then `Pause()` / `Resume()`). Shader-only changes don't reload; reimport them with
-  `AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceUpdate)`.
-- **Driving the timeline from `execute_code`:**
-  - `SeekReplay(float timeMyr)` moves the displayed time at once (`DisplayTimeMyr`); `SeekReplay(1e6f)` goes to the
-    end.
-  - The Natural view's material floats are recorded per replay frame, so a sought frame shows its own mist and steam.
-  - The atmosphere shell follows `DisplayTimeMyr`. After a seek from code, call `PlanetEnvironment.UpdateAtmosphere`
-    by reflection before rendering.
-  - To watch a long run, register an `EditorApplication.update` callback that appends to a file in the scratchpad.
-    Wait on the file with a background `until` loop. This avoids long `execute_code` calls that time out.
-- **Renders for checking visuals:** a temporary `Camera` that renders into a `RenderTexture` and writes a PNG
-  (outside `Assets`), then is destroyed. A distance of ~4 planet radii at FOV 40 frames the whole planet.
-- **The visual spin is real-time and viewport only** (the scene value is 0.039). Purity checks (seek away and back,
-  compare renders) need the spin at 0.
-- **Ocean timing in the test run** (seed 5423, ~25k vertices, Early Earth preset): the liquid ocean appears in one
-  redraw at ~312–317 Myr (0 → 54% of the area); the steam has cleared by ~435 Myr. A useful reference when changing
-  the climate or the view.
+- **Testing the detail pass without a new simulation:** load a save, raise its terrain version in memory, recompute:
+  ```
+  var p = Object.FindAnyObjectByType<PlanetTectonicsMesh>();
+  PlanetFinalizer.Load(p, Path.Combine(WorldStore.Root, "Showcase 31415 (Earth-like)"));
+  var env = p.GetComponent<PlanetEnvironment>();
+  var t = env.Terrain; t.version = 4; env.LockTerrain(t);
+  var d = FinalDetailPass.Compute(p.FinalSnapshot, env);   // ~12 s at 25k vertices
+  env.SetFinalDetail(d);                                     // shown from the next editor tick
+  ```
+  Load the save again to show it as saved. Pressing Proceed on a fresh simulation hasn't been retested since
+  version 4 (it runs the same `FinalDetailPass.Compute`).
+- **`execute_code` times out** somewhere above ~25 s: one detail pass per call. A failed call with no message means
+  Unity is still busy; wait, then retry `read_console`.
+- **Checks to rerun after elevation changes:** `PlanetGen.Surface.EditorTools.ElevationAgreementTest.Run(20000)`
+  (GPU vs CPU; version 4: max 0.76 m, 0 land/water differences); determinism by computing twice and comparing the
+  arrays; `DetailFile.Write`/`Read` round trip to the scratchpad.
+- **Climate by latitude:** bin vertices by `asin(dot(position, orbit.SpinFrame().c1))`, land vs ocean by
+  `ElevationInputs.Build(...).baseKm + vertexProfileKm` against `d.header.climateSeaLevelKm`. Reference results are
+  in FINAL_DETAIL_PASS.md §5.1.1.
+- **Renders:** a temporary `Camera` into a `RenderTexture`, PNG to the scratchpad, then destroyed. Set
+  `p.displaySpinTurnsPerSecond = 0` first (restore 0.08 after), call `UpdateMaterial` via `SendMessage`, then
+  override the material's `_SunDir` before `cam.Render()`. The planet's display rotation still varies between
+  calls, so check which side is facing. A depth/height map with a fixed colour scale, evaluated through
+  `ElevationFunction.ElevationKm(dir, 0)`, compares versions better than globe renders.
+- **detail.bin contract:** 0.5.0 (margins); 0.4.0 files are still read. An unreadable older one is recomputed on load
+  (~10 s) and not written back.
 - Still valid from the last handoff:
-  - Burst safety checks can make simple loops ~20× slower in the editor; the replay codec jobs disable them.
-  - Use reflection for private members (`_run`, `Tick`, `CompleteJobs`, `Settings`); hash a state with
-    `MeshMetrics.StateHash(state)`; to drive a rewind from code, call `Tick` until `!IsRewinding`, then
-    `CompleteJobs`.
-  - "NoSubscription … generators.ai.unity.com" console errors come from Unity's AI generator package, and the
-    "[WebSocket] Unexpected receive error" warnings from the MCP bridge. Both are unrelated to the project.
+  - A domain reload discards the simulation, replay and checkpoints (a final planet reloads from disk).
+  - Use reflection for private members; hash a simulation state with `MeshMetrics.StateHash(state)`.
+  - "[WebSocket] Unexpected receive error" warnings come from the MCP bridge and are unrelated.
   - After script edits: `refresh_unity` (force, compile request), then `read_console`.
-  - A recompile or entering Play mode stops a running batch, with partial output written.
-  - Offline compile: `dotnet build DiscountEden.Tectonics.Editor.csproj -o <scratchpad>/build`.
