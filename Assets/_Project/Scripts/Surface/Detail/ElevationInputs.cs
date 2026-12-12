@@ -49,7 +49,9 @@ namespace PlanetGen.Surface.Detail
 
         public int VertexCount => baseKm.Length;
 
-        public static ElevationInputs Build(GeologicalSnapshot s, TerrainDescriptors d)
+        /// <param name="terrainVersion">The world's elevation function version (TerrainSettings.version): which
+        /// features draw and how (ElevationV2.ClassOf).</param>
+        public static ElevationInputs Build(GeologicalSnapshot s, TerrainDescriptors d, int terrainVersion)
         {
             int n = s.VertexCount;
             var h = s.header;
@@ -58,6 +60,14 @@ namespace PlanetGen.Surface.Detail
             var adj = new MeshAdjacency(pos, s.triangles);
             var geo = new GeologySampler(s);
             float Rk = h.physicalRadiusKm;
+            // version 4: crust thickness after margin stretching and erosion, and sediment on top (§4.3)
+            bool margins = terrainVersion >= 4 && d.header.hasMargins;
+            var thick = s.crustThicknessKm;
+            if (margins)
+            {
+                thick = new float[n];
+                for (int i = 0; i < n; i++) thick[i] = s.crustThicknessKm[i] + d.crustChangeKm[i];
+            }
 
             // ---- ocean province: sea-floor age from the distance to the nearest ridge and its spreading rate (replaces
             // the simulation's crust age in the depth, which is noisy at vertex scale; §4.2.4)
@@ -67,7 +77,7 @@ namespace PlanetGen.Surface.Detail
             {
                 float rate = ridge.point[i] >= 0 ? ridge.Rate(i) : 0f;
                 float age = ridge.point[i] >= 0 ? ElevationV2.RidgeAgeMyr(ridge.km[i], rate) : ElevationV2.AgeCapMyr;
-                float cf = TMath.CrustFrac(s.crustThicknessKm[i], P);
+                float cf = TMath.CrustFrac(thick[i], P);
                 oceanF[i] = new float4(age, 1f - cf, rate, 0f);
             }
             // time calibration: the simulation's plates spread several times slower than Earth's, which would make most
@@ -96,13 +106,14 @@ namespace PlanetGen.Surface.Detail
             var e = new float[n]; var ocean = new bool[n];
             for (int i = 0; i < n; i++)
             {
-                e[i] = TMath.ElevationKm(s.crustThicknessKm[i], oceanF[i].x, P);
+                e[i] = TMath.ElevationKm(thick[i], oceanF[i].x, P) + (margins ? MarginErosion.SedimentUplift * d.sedimentKm[i] : 0f);
                 ocean[i] = oceanF[i].y > 0.5f;
             }
             var open = new bool[n];
             for (int i = 0; i < n; i++)
             {
-                bool o = ocean[i];
+                // margin deposits and stretched crust keep their shape (smoothing would flatten shelves into the deep floor)
+                bool o = ocean[i] && !(margins && (d.sedimentKm[i] > 0f || d.crustChangeKm[i] != 0f));
                 for (int k = adj.start[i]; k < adj.start[i + 1] && o; k++) o = ocean[adj.nb[k]];
                 open[i] = o;
             }
@@ -133,7 +144,7 @@ namespace PlanetGen.Surface.Detail
             }
 
             // ---- feature segments, with trenches oriented so that positive is the overriding plate's side
-            BuildSegments(d, pos, adj, geo, Rk, inp);
+            BuildSegments(d, pos, adj, geo, Rk, inp, terrainVersion);
             BuildTriangleLists(s, Rk, inp);
 
             // profiles at the vertices (any incident triangle has the vertex's candidates)
@@ -188,7 +199,8 @@ namespace PlanetGen.Surface.Detail
                 }
         }
 
-        static void BuildSegments(TerrainDescriptors d, float3[] pos, MeshAdjacency adj, GeologySampler geo, float Rk, ElevationInputs inp)
+        static void BuildSegments(TerrainDescriptors d, float3[] pos, MeshAdjacency adj, GeologySampler geo, float Rk, ElevationInputs inp,
+                                  int terrainVersion)
         {
             var F = d.features;
             // trench orientation (+ = overriding side, left of p0 → p1): from the trench's own volcanic arc, which
@@ -211,13 +223,13 @@ namespace PlanetGen.Surface.Detail
             for (int fi = 0; fi < F.Count; fi++)
             {
                 var f = F[fi];
-                int cls = ElevationV2.ClassOf(f.type);
+                int cls = ElevationV2.ClassOf(f.type, terrainVersion);
                 if (cls == 0) continue;
                 float sign = cls == ElevationV2.TrenchClass ? orient[fi] : 1f;
                 float rs = cls == ElevationV2.RidgeClass ? inp.rateScale : 1f;
-                // trenches and arcs taper toward their ends: the segment carries the taper at both ends in place of
-                // the rate, which these classes don't use (ElevationV2.EncodeTaper)
-                bool tapered = cls == ElevationV2.TrenchClass || cls == ElevationV2.ArcClass;
+                // trenches, arcs and (version 3) rifts taper toward their ends: the segment carries the taper at both
+                // ends in place of the rate, which these classes don't use (ElevationV2.EncodeTaper)
+                bool tapered = ElevationV2.Tapered(cls);
                 double total = 0.0;
                 if (tapered) for (int k = 0; k + 1 < f.points.Count; k++) total += math.distance(f.points[k], f.points[k + 1]) * Rk;
                 double along = 0.0;

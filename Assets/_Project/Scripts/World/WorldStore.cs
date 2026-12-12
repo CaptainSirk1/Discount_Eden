@@ -216,15 +216,32 @@ namespace PlanetGen.World
         public static TerrainDescriptors Compute(GeologicalSnapshot geology, PlanetEnvironment env)
         {
             var d = TerrainDescriptorPass.Run(geology);   // step 2: terrain descriptors, plates, features
-            if (env != null) AddFormationClimate(d, geology, env.FormationClimateInputsAt(geology.header.timeMyr));
+            if (env == null) return d;
+            var inp = env.FormationClimateInputsAt(geology.header.timeMyr);
+            int version = env.Terrain.version;
+            if (version >= 4) AddMargins(d, geology, inp.liquidWaterKm3, version);   // erosion and margins, before the climate
+            AddFormationClimate(d, geology, inp, version);
             return d;
         }
 
+        /// <summary>Erosion and margins (FINAL_DETAIL_PASS.md §4.3, version 4): changes the base elevation the climate
+        /// then sees.</summary>
+        public static void AddMargins(TerrainDescriptors d, GeologicalSnapshot geology, float liquidWaterKm3, int terrainVersion)
+        {
+            var before = ElevationInputs.Build(geology, d, terrainVersion);   // no margins yet: the uneroded surface
+            var st = MarginErosion.Run(geology, d, before, liquidWaterKm3);
+            Debug.Log($"[World] Erosion and margins: sea level {st.initialSeaLevelKm:0.00} → {st.seaLevelKm:0.00} km; eroded " +
+                      $"{st.erodedKm3:0.###e0} km³ of crust, deposited {st.depositedKm3:0.###e0}, subducted {st.subductedKm3:0.###e0}, " +
+                      $"unplaced {st.lostKm3:0.###e0} km³ of sediment; stretched {st.stretchedKm3:0.###e0} km³; {st.mouths} river mouths; " +
+                      $"{st.evaluations} evaluations, {st.ms} ms.");
+        }
+
         /// <summary>Step 3: the formation climate on the final elevation (base + feature profiles at the vertices).</summary>
-        public static void AddFormationClimate(TerrainDescriptors d, GeologicalSnapshot geology, FormationClimateInputs inp)
+        public static void AddFormationClimate(TerrainDescriptors d, GeologicalSnapshot geology, FormationClimateInputs inp,
+                                               int terrainVersion)
         {
             var sw = System.Diagnostics.Stopwatch.StartNew();
-            var ei = ElevationInputs.Build(geology, d);
+            var ei = ElevationInputs.Build(geology, d, terrainVersion);
             var elev = new float[ei.VertexCount];
             for (int i = 0; i < elev.Length; i++) elev[i] = ei.baseKm[i] + ei.vertexProfileKm[i];
             var c = FormationClimate.Run(geology, elev, inp);

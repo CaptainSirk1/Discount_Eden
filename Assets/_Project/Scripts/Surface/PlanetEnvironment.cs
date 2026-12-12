@@ -161,6 +161,16 @@ namespace PlanetGen.Surface
                  "as trenches and ridge axes) used for lighting. Lower than the broad relief's, so narrow features don't " +
                  "read as gouges at planetary scale. Version 1 terrain (and a running simulation) uses the broad exaggeration for both.")]
         [Range(0f, 100f)] public float detailExaggeration = 6f;
+        [Tooltip("View only: relief shading with the sun overhead, as a share of the shading near the day/night line. " +
+                 "From orbit, mountains stand out at dawn and dusk and hardly at all at noon. 1 = the same everywhere.")]
+        [Range(0f, 1f)] public float reliefAtNoon = 0.3f;
+        [Tooltip("View only, final planets: surface cover from the formation climate: bare rock on slopes and ridges, " +
+                 "sediment in the lowlands, sand where it is dry and flat, darker damp ground where it is wet, snow and " +
+                 "glaciers. No vegetation (the planet has no life yet). 0 = rock colour only.")]
+        [Range(0f, 1f)] public float surfaceCover = 1f;
+        [Tooltip("View only: lighter, greener shallow seas from sediment held in the water over the shelves (clear by " +
+                 "~150 m). 0 = off.")]
+        [Range(0f, 2f)] public float shelfWaterTint = 1f;
         [Tooltip("View only: strength of the sun's reflection (glint) on open water. 1 = physical (2% Fresnel, calm sea).")]
         [Range(0f, 5f)] public float waterGlint = 1f;
 
@@ -596,6 +606,8 @@ namespace PlanetGen.Surface
                             NvColorId = Shader.PropertyToID("_NvColor"), BaseSlopeScaleId = Shader.PropertyToID("_BaseSlopeScale"),
                             DetailReliefId = Shader.PropertyToID("_DetailRelief"),
                             DetailAlbedoId = Shader.PropertyToID("_DetailAlbedo"), BumpScaleId = Shader.PropertyToID("_BumpScale"),
+                            ReliefNoonId = Shader.PropertyToID("_ReliefNoon"), CoverId = Shader.PropertyToID("_Cover"),
+                            ShelfTintId = Shader.PropertyToID("_ShelfTint"), NvClimateId = Shader.PropertyToID("_NvClimate"),
                             CrackFreqId = Shader.PropertyToID("_CrackFreq"), MagmaDetailId = Shader.PropertyToID("_MagmaDetail"),
                             SeamId = Shader.PropertyToID("_Seams");
 
@@ -886,7 +898,7 @@ namespace PlanetGen.Surface
             if (d == null || Terrain.version < 2) return null;
             if (_v2Inputs == null || _v2Built != FinalDetailChanged)
             {
-                _v2Inputs = Detail.ElevationInputs.Build(_planet.FinalSnapshot, d);
+                _v2Inputs = Detail.ElevationInputs.Build(_planet.FinalSnapshot, d, Terrain.version);
                 _v2Built = FinalDetailChanged;
             }
             return vertexCount < 0 || _v2Inputs.VertexCount == vertexCount ? _v2Inputs : null;
@@ -918,10 +930,54 @@ namespace PlanetGen.Surface
             // version 3 reads the rock colour per pixel at the warped position
             if (_nvColor == null || _nvColor.count != n + 1) { _nvColor?.Release(); _nvColor = new ComputeBuffer(n + 1, 4); }
             _nvColor.SetData(_colors, 0, 0, n + 1);
+            // the surface cover reads the stored formation climate per pixel
+            var fd = FinalDetail;
+            if (fd != _nvClimateSrc)
+            {
+                _nvClimate?.Release(); _nvClimate = null; _nvClimateSrc = fd;
+                if (fd != null && fd.climateTemperatureK != null && fd.climateTemperatureK.Length >= n)
+                {
+                    var c = new float4[n + 1];
+                    var precip = SmoothedPrecipitation(fd.climatePrecipitationMmYr, v2, n);
+                    for (int i = 0; i < n; i++)
+                        c[i] = new float4(fd.climateTemperatureK[i],
+                                          fd.climateWarmestMonthK != null ? fd.climateWarmestMonthK[i] : fd.climateTemperatureK[i],
+                                          precip != null ? precip[i] : 0f,
+                                          fd.climateIceFraction != null ? fd.climateIceFraction[i] : 0f);
+                    _nvClimate = Buffer(c, 16);
+                }
+            }
+        }
+
+        /// <summary>View only: the precipitation smoothed over mesh neighbours (3 passes, log space), so the surface
+        /// cover doesn't trace triangles and vertex fans where neighbouring vertices' rainfall jumps (e.g. beside
+        /// lakes). The stored climate is unchanged.</summary>
+        static float[] SmoothedPrecipitation(float[] precip, Detail.ElevationInputs v2, int n)
+        {
+            if (precip == null || precip.Length < n) return null;
+            var cur = new float[n]; var next = new float[n]; var sum = new float[n]; var cnt = new float[n];
+            for (int i = 0; i < n; i++) cur[i] = math.log(math.max(precip[i], 1f));
+            var T = v2.tri;
+            for (int pass = 0; pass < 3; pass++)
+            {
+                System.Array.Clear(sum, 0, n); System.Array.Clear(cnt, 0, n);
+                for (int t = 0; t + 2 < T.Length; t += 3)
+                    for (int k = 0; k < 3; k++)
+                    {
+                        int a = T[t + k], b = T[t + (k + 1) % 3];
+                        if (a < 0 || b < 0 || a >= n || b >= n) continue;
+                        sum[a] += cur[b]; cnt[a]++; sum[b] += cur[a]; cnt[b]++;
+                    }
+                for (int i = 0; i < n; i++) next[i] = cnt[i] > 0 ? 0.5f * cur[i] + 0.5f * sum[i] / cnt[i] : cur[i];
+                (cur, next) = (next, cur);
+            }
+            for (int i = 0; i < n; i++) cur[i] = math.exp(cur[i]);
+            return cur;
         }
 
         ComputeBuffer _evSegA, _evSegB, _evTriStart, _evTriSeg, _evDummy4, _evDummy16;
-        ComputeBuffer _evVertBase, _evBaseGrad, _evTri, _evTriNb, _nvColor;
+        ComputeBuffer _evVertBase, _evBaseGrad, _evTri, _evTriNb, _nvColor, _nvClimate;
+        [System.NonSerialized] Detail.TerrainDescriptors _nvClimateSrc;
         [System.NonSerialized] Detail.ElevationInputs _evInputs;
 
         static ComputeBuffer Buffer<T>(T[] data, int stride) where T : struct
@@ -937,6 +993,7 @@ namespace PlanetGen.Surface
             _evVertBase?.Release(); _evBaseGrad?.Release(); _evTri?.Release(); _evTriNb?.Release(); _nvColor?.Release();
             _evSegA = _evSegB = _evTriStart = _evTriSeg = null; _evInputs = null;
             _evVertBase = _evBaseGrad = _evTri = _evTriNb = _nvColor = null;
+            _nvClimate?.Release(); _nvClimate = null; _nvClimateSrc = null;
         }
 
         void BindFeatureBuffers(Material mat)
@@ -948,12 +1005,14 @@ namespace PlanetGen.Surface
             mat.SetBuffer(EvSegBId, on ? _evSegB : _evDummy16);
             mat.SetBuffer(EvTriStartId, on ? _evTriStart : _evDummy4);
             mat.SetBuffer(EvTriSegId, on ? _evTriSeg : _evDummy4);
-            bool v3 = on && _evVertBase != null && _nvColor != null;
-            mat.SetBuffer(EvVertBaseId, v3 ? _evVertBase : _evDummy16);
-            mat.SetBuffer(EvBaseGradId, v3 ? _evBaseGrad : _evDummy16);
-            mat.SetBuffer(EvTriId, v3 ? _evTri : _evDummy4);
-            mat.SetBuffer(EvTriNbId, v3 ? _evTriNb : _evDummy4);
-            mat.SetBuffer(NvColorId, v3 ? _nvColor : _evDummy4);
+            // the triangle buffers serve version 3's smooth base and, on any final planet, the surface cover
+            bool tris = on && _evVertBase != null;
+            mat.SetBuffer(EvVertBaseId, tris ? _evVertBase : _evDummy16);
+            mat.SetBuffer(EvBaseGradId, tris ? _evBaseGrad : _evDummy16);
+            mat.SetBuffer(EvTriId, tris ? _evTri : _evDummy4);
+            mat.SetBuffer(EvTriNbId, tris ? _evTriNb : _evDummy4);
+            mat.SetBuffer(NvColorId, tris && _nvColor != null ? _nvColor : _evDummy4);
+            mat.SetBuffer(NvClimateId, on && _nvClimate != null ? _nvClimate : _evDummy16);
         }
 
         void DestroyView()
@@ -1021,6 +1080,9 @@ namespace PlanetGen.Surface
             // km of elevation → world units of the exaggerated relief (same scaling as SurfaceNormalsJob)
             mat.SetFloat(BumpScaleId, _matPreviewRadius * (_matV2 ? detailExaggeration : reliefExaggeration) / Mathf.Max(_matPhysRadiusKm, 1e-3f));
             mat.SetFloat(BaseSlopeScaleId, reliefExaggeration / Mathf.Max(_matPhysRadiusKm, 1e-3f));
+            mat.SetFloat(ReliefNoonId, natural ? reliefAtNoon : 1f);
+            mat.SetFloat(CoverId, natural && _nvClimate != null && _matV2 ? surfaceCover : 0f);
+            mat.SetFloat(ShelfTintId, natural ? shelfWaterTint : 0f);
             mat.SetFloat(CrackFreqId, _matPhysRadiusKm / Mathf.Max(magmaCrackCellKm, 1f));
             mat.SetFloat(MagmaDetailId, magmaDetail);
             mat.SetFloat(SeamId, natural && crackPersistence > 0f ? 1f : 0f);

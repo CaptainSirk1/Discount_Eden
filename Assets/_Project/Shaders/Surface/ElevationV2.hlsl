@@ -78,7 +78,7 @@ float EV_SegmentParam(float3 p, float3 a, float3 b)
 }
 
 float EV_Profiles(float ridge, float rate, float transform, float trench, float trenchT, float arc, float arcT,
-                  float coll, float rift, float fz, float fw)
+                  float coll, float rift, float fz, float rift3, float rift3T, float fw)
 {
     float t = saturate((rate - 20.0) / 60.0);
     float h = (1.0 - t) * (-0.6 * EV_Band(ridge, 12.0, fw) + 0.2 * EV_Band(ridge - 25.0, 10.0, fw))
@@ -90,14 +90,18 @@ float EV_Profiles(float ridge, float rate, float transform, float trench, float 
     h += 0.4 * lerp(EV_TIP_DEPTH, 1.0, arcT) * EV_Band(arc, 70.0 * lerp(EV_TIP_WIDTH, 1.0, arcT), fw);
     h += 1.0 * EV_Band(coll, 70.0, fw);
     h += -1.0 * EV_Band(rift, 20.0, fw) + 0.4 * EV_Band(rift - 40.0, 15.0, fw);
+    // version 3 continental rift: a broad valley with low shoulders, tapering at its ends
+    float rd = lerp(EV_TIP_DEPTH, 1.0, rift3T), rw = lerp(EV_TIP_WIDTH, 1.0, rift3T);
+    h += rd * (-0.6 * EV_Band(rift3, 40.0 * rw, fw) + 0.2 * EV_Band(rift3 - 80.0 * rw, 30.0 * rw, fw));
     return h;
 }
 
-// classes: 1 ridge, 2 transform/strike-slip, 3 trench (sign = orientation), 4 arc, 5 collision, 6 rift, 7 fracture zone
+// classes: 1 ridge, 2 transform/strike-slip, 3 trench (sign = orientation), 4 arc, 5 collision, 6 rift, 7 fracture zone,
+// 8 tapered continental rift (version 3)
 float EV_ProfilesKm(float3 p, uint tri, float radiusKm, float footprintKm, out float ridgeKm, out float ridgeRate)
 {
     float ridgeD = 1e9, transD = 1e9, trenchD = 1e9, trenchSide = 1.0, arcD = 1e9, collD = 1e9, riftD = 1e9, fzD = 1e9, rate = 0.0,
-          trenchT = 1.0, arcT = 1.0, arcSide = 1.0;
+          trenchT = 1.0, arcT = 1.0, arcSide = 1.0, rift3D = 1e9, rift3T = 1.0;
     uint k0 = _EvTriStart[tri], k1 = _EvTriStart[tri + 1];
     [loop] for (uint k = k0; k < k1; k++)
     {
@@ -113,6 +117,7 @@ float EV_ProfilesKm(float3 p, uint tri, float radiusKm, float footprintKm, out f
         else if (cls == 5) collD = min(collD, d);
         else if (cls == 6) riftD = min(riftD, d);
         else if (cls == 7) fzD = min(fzD, d);
+        else if (cls == 8) { if (d < rift3D) { rift3D = d; rift3T = EV_DecodeTaper(B.w, EV_SegmentParam(p, A.xyz, B.xyz)); } }
     }
     ridgeKm = ridgeD; ridgeRate = rate;
     if (arcD < 1e8)
@@ -121,7 +126,7 @@ float EV_ProfilesKm(float3 p, uint tri, float radiusKm, float footprintKm, out f
         arcD = abs(arcSide * arcD - EV_ARC_WOBBLE * SD_Value(q, SD_SALT + EV_ARC_WOBBLE_SALT));
         arcT *= 1.0 + EV_ARC_SIZE_VAR * SD_Value(q, SD_SALT + EV_ARC_SIZE_SALT);
     }
-    return EV_Profiles(ridgeD, rate, transD, trenchSide * trenchD, trenchT, arcD, arcT, collD, riftD, fzD, footprintKm);
+    return EV_Profiles(ridgeD, rate, transD, trenchSide * trenchD, trenchT, arcD, arcT, collD, riftD, fzD, rift3D, rift3T, footprintKm);
 }
 
 float EV_RidgeAge(float distanceKm, float rate) { return distanceKm / max(0.5 * rate, EV_MIN_HALF_RATE); }

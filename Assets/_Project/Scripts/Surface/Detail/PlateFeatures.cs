@@ -40,9 +40,12 @@ namespace PlanetGen.Surface.Detail
     ///   off-axis for up to <see cref="FractureZoneKm"/> on both sides, over oceanic crust of the same two plates
     ///   (a fracture zone records the pair's past motion, so it stops at continents and at other plates).
     /// - Divergent, continental: rift (the boundary itself). Transform: oceanic transform or continental strike-slip.
-    /// - Convergent: one side oceanic → trench at the boundary, the oceanic side subducts (both oceanic: the older);
+    /// - Convergent: one side oceanic → trench at the boundary (moved off continental crust toward the subducting
+    ///   side, at most <see cref="SideProbeKm"/>), the oceanic side subducts (both oceanic: the older);
     ///   volcanic arc <see cref="ArcDistanceKm"/> into the overriding plate. Both continental → collision crest.
-    /// Runs shorter than <see cref="MinRunPoints"/> samples take their neighbours' kind.
+    /// The crust is classified point by point, so a boundary changes feature where the crust changes (a trench that
+    /// reaches a continent becomes a collision there). Runs shorter than <see cref="MinRunPoints"/> samples take their
+    /// neighbours' kind.
     /// </summary>
     public static class PlateFeatures
     {
@@ -52,6 +55,8 @@ namespace PlanetGen.Surface.Detail
         public const float SideProbeKm = 150f;
         public const float ArcDistanceKm = 200f;
         public const int MinRunPoints = 3;
+        /// <summary>Step, km, when moving a trench point off continental crust toward the subducting side.</summary>
+        public const float TrenchShiftStepKm = 10f;
 
         public static List<TerrainFeature> Build(List<BoundaryChain> chains, PlateSegmentation seg, GeologySampler geo)
         {
@@ -79,25 +84,41 @@ namespace PlanetGen.Surface.Detail
             {
                 int m = c.points.Count;
                 if (m < 2) continue;
-                var kind = new BoundaryKind[m];
-                for (int k = 0; k < m; k++) kind[k] = c.points[k].kind;
+                // the boundary kind first, then, within each kind, the crust on the two sides point by point: a
+                // convergent boundary is a trench where either side is oceanic and a collision where both are
+                // continental; a divergent or transform boundary is oceanic only where both sides are. So a boundary
+                // that runs from the ocean into a continent changes feature where the crust changes, instead of
+                // taking the majority's feature along its whole length.
+                var kind = new int[m];
+                for (int k = 0; k < m; k++) kind[k] = (int)c.points[k].kind;
                 AbsorbShortRuns(kind, c.closed);
+                double probe = SideProbeKm / R;
+                var key = new int[m];
+                for (int k = 0; k < m; k++)
+                {
+                    var q = c.points[k];
+                    bool oa = Oceanic(math.normalize(q.position - q.normal * probe), out _);
+                    bool ob = Oceanic(math.normalize(q.position + q.normal * probe), out _);
+                    bool oceanic = (BoundaryKind)kind[k] == BoundaryKind.Convergent ? oa || ob : oa && ob;
+                    key[k] = kind[k] * 2 + (oceanic ? 1 : 0);
+                }
+                AbsorbShortRuns(key, c.closed);
 
                 int k0 = 0;
                 while (k0 < m)
                 {
                     int k1 = k0;
-                    while (k1 + 1 < m && kind[k1 + 1] == kind[k0]) k1++;
+                    while (k1 + 1 < m && key[k1 + 1] == key[k0]) k1++;
                     // include the next point so consecutive runs share an end
                     var run = c.points.GetRange(k0, math.min(k1 + 2, m) - k0);
-                    EmitRun(c, run, kind[k0]);
+                    EmitRun(c, run, (BoundaryKind)(key[k0] >> 1), (key[k0] & 1) != 0);
                     k0 = k1 + 1;
                 }
             }
             TrimToProvinces(features);
             return features;
 
-            void EmitRun(BoundaryChain c, List<BoundaryPoint> run, BoundaryKind kind)
+            void EmitRun(BoundaryChain c, List<BoundaryPoint> run, BoundaryKind kind, bool oceanicRun)
             {
                 if (kind == BoundaryKind.Inactive || run.Count < 2) return;
                 double probe = SideProbeKm / R;
@@ -111,18 +132,35 @@ namespace PlanetGen.Surface.Detail
 
                 if (kind == BoundaryKind.Divergent)
                 {
-                    if (oA && oB) Staircase(c, run);
+                    if (oceanicRun) Staircase(c, run);
                     else features.Add(Line(FeatureType.Rift, c, run, q => q.openingMmYr));
                 }
                 else if (kind == BoundaryKind.Transform)
-                    features.Add(Line(oA && oB ? FeatureType.Transform : FeatureType.StrikeSlipFault, c, run, q => math.abs(q.slipMmYr)));
+                    features.Add(Line(oceanicRun ? FeatureType.Transform : FeatureType.StrikeSlipFault, c, run, q => math.abs(q.slipMmYr)));
                 else // convergent
                 {
-                    if (!oA && !oB) { var f = Line(FeatureType.CollisionCrest, c, run, q => -q.openingMmYr); f.polarity = 0; features.Add(f); return; }
+                    if (!oceanicRun) { var f = Line(FeatureType.CollisionCrest, c, run, q => -q.openingMmYr); f.polarity = 0; features.Add(f); return; }
+                    // every point of a trench run has an oceanic side; if neither side is oceanic over most of the
+                    // run (the oceanic side alternates), the side that is more often oceanic subducts
+                    if (!oA && !oB) { oA = oceanA >= oceanB; oB = !oA; }
                     // subducting side: the oceanic one; both oceanic: the older (denser)
                     bool bSubducts = oB && (!oA || ageB / math.max(oceanB, 1) >= ageA / math.max(oceanA, 1));
                     var trench = Line(FeatureType.Trench, c, run, q => -q.openingMmYr);
                     trench.polarity = (sbyte)(bSubducts ? 1 : -1);
+                    // the trench lies where the subducting ocean floor meets the overriding plate's edge: a point on
+                    // continental crust (the simulation's boundary can sit up to ~150 km inside the margin) moves
+                    // toward the subducting side until it reaches oceanic crust
+                    double stepT = TrenchShiftStepKm / R;
+                    for (int k = 0; k < run.Count; k++)
+                    {
+                        double3 q0 = run[k].position, toward = run[k].normal * (bSubducts ? 1.0 : -1.0);
+                        if (Oceanic(q0, out _)) continue;
+                        for (int j = 1; j * TrenchShiftStepKm <= SideProbeKm; j++)
+                        {
+                            double3 qj = math.normalize(q0 + toward * (stepT * j));
+                            if (Oceanic(qj, out _)) { trench.points[k] = qj; break; }
+                        }
+                    }
                     features.Add(trench);
                     var arc = new TerrainFeature { type = FeatureType.VolcanicArc, plateA = c.plateA, plateB = c.plateB, polarity = trench.polarity };
                     double off = ArcDistanceKm / R * (bSubducts ? -1 : 1);   // into the overriding plate
@@ -237,7 +275,7 @@ namespace PlanetGen.Surface.Detail
         }
 
         /// <summary>Runs shorter than MinRunPoints take the kind of the longer neighbouring run (repeated until stable).</summary>
-        static void AbsorbShortRuns(BoundaryKind[] kind, bool closed)
+        static void AbsorbShortRuns(int[] kind, bool closed)
         {
             int m = kind.Length;
             for (int iter = 0; iter < 8; iter++)
@@ -253,7 +291,7 @@ namespace PlanetGen.Surface.Detail
                     {
                         int before = k0 > 0 ? k0 - 1 : (closed ? m - 1 : -1);
                         int after = k1 + 1 < m ? k1 + 1 : (closed ? 0 : -1);
-                        BoundaryKind to = before >= 0 ? kind[before] : kind[after];
+                        int to = before >= 0 ? kind[before] : kind[after];
                         if (before >= 0 && after >= 0 && kind[after] != kind[before])
                             to = RunLength(kind, after) > RunLength(kind, before) ? kind[after] : kind[before];
                         if (to != kind[k0]) { for (int k = k0; k <= k1; k++) kind[k] = to; changed = true; }
@@ -264,7 +302,7 @@ namespace PlanetGen.Surface.Detail
             }
         }
 
-        static int RunLength(BoundaryKind[] kind, int at)
+        static int RunLength(int[] kind, int at)
         {
             int a = at, b = at;
             while (a > 0 && kind[a - 1] == kind[at]) a--;

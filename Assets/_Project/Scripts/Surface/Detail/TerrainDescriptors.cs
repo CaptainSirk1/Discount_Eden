@@ -35,8 +35,11 @@ namespace PlanetGen.Surface.Detail
     [Serializable]
     public class TerrainDescriptorHeader
     {
-        public const string CurrentContractVersion = "0.4.0";   // 0.3.0: formation climate; 0.4.0: seasons, orbit, ice mass balance   // Experimental until the detail pass is approved
+        public const string CurrentContractVersion = "0.5.0";   // 0.3.0: formation climate; 0.4.0: seasons, orbit, ice mass balance; 0.5.0: erosion and margins   // Experimental until the detail pass is approved
         public string contractVersion = CurrentContractVersion;
+        /// <summary>Older contract versions this build reads as they are: 0.5.0 only added optional sections
+        /// (hasMargins is false in a 0.4.0 file).</summary>
+        public static readonly string[] ReadableContractVersions = { "0.4.0", CurrentContractVersion };
         /// <summary>The geology this was computed from (vertex order is the geology's).</summary>
         public int vertexCount;
         public string geologyStateHash;   // GeologicalHeader.stateHash
@@ -48,6 +51,10 @@ namespace PlanetGen.Surface.Detail
         public float climateSeaLevelKm, climateMeanTempK;
         public int climateCells;
         public bool hasIce;
+        /// <summary>Erosion and margins (FINAL_DETAIL_PASS.md §4.3, elevation function version 4): whether present, the
+        /// sea level they were solved at (km), and the volumes moved (km³; eroded is crust, the rest bulk sediment).</summary>
+        public bool hasMargins;
+        public float marginSeaLevelKm, erodedKm3, depositedKm3, subductedKm3, stretchedKm3;
     }
 
     /// <summary>
@@ -86,6 +93,15 @@ namespace PlanetGen.Surface.Detail
         /// <summary>Land fraction under ice sheets (0 … 1); null when no ice is possible on the planet.</summary>
         public float[] climateIceFraction;
 
+        // ---- erosion and margins (§4.3; version 4): the geology's crust thickness stays as tectonics left it; consumers
+        // that need the eroded surface add these
+        /// <summary>Change of crust thickness from margin stretching and erosion, km (negative = removed).</summary>
+        public float[] crustChangeKm;
+        /// <summary>Sediment deposited on top of the crust, km (bulk).</summary>
+        public float[] sedimentKm;
+        /// <summary><see cref="MarginType"/> of vertices near a continent's edge.</summary>
+        public byte[] marginType;
+
         public int VertexCount => reliefAmplitudeKm?.Length ?? 0;
 
         public string Validate(int vertexCount)
@@ -100,7 +116,9 @@ namespace PlanetGen.Surface.Detail
                     ?? Check(climateWarmestMonthK, nameof(climateWarmestMonthK)) ?? Check(climateColdestMonthK, nameof(climateColdestMonthK))
                     ?? Check(climatePrecipitationSeasonMmYr, nameof(climatePrecipitationSeasonMmYr))
                     ?? Check(climatePrecipitationMmYr, nameof(climatePrecipitationMmYr)) ?? Check(climateWindMs, nameof(climateWindMs)) : null)
-                ?? (header.hasIce ? Check(climateIceFraction, nameof(climateIceFraction)) : null);
+                ?? (header.hasIce ? Check(climateIceFraction, nameof(climateIceFraction)) : null)
+                ?? (header.hasMargins ? Check(crustChangeKm, nameof(crustChangeKm)) ?? Check(sedimentKm, nameof(sedimentKm))
+                    ?? Check(marginType, nameof(marginType)) : null);
         }
     }
 
@@ -151,6 +169,12 @@ namespace PlanetGen.Surface.Detail
                 w.Add("climate.windMs", SectionType.Float3, d.climateWindMs);
                 if (d.header.hasIce) w.Add("climate.iceFraction", SectionType.Float, d.climateIceFraction);
             }
+            if (d.header.hasMargins)
+            {
+                w.Add("margins.crustChangeKm", SectionType.Float, d.crustChangeKm);
+                w.Add("margins.sedimentKm", SectionType.Float, d.sedimentKm);
+                w.Add("margins.type", SectionType.Byte, d.marginType);
+            }
             w.Write(path, Magic, FormatVersion);
         }
 
@@ -161,7 +185,7 @@ namespace PlanetGen.Surface.Detail
             if (json == null) throw new InvalidDataException("detail file has no header");
             var d = new TerrainDescriptors { header = JsonUtility.FromJson<TerrainDescriptorHeader>(json) };
             // Experimental contract: an older detail.bin is not migrated; the caller recomputes it from the geology
-            if (d.header.contractVersion != TerrainDescriptorHeader.CurrentContractVersion) return null;
+            if (System.Array.IndexOf(TerrainDescriptorHeader.ReadableContractVersions, d.header.contractVersion) < 0) return null;
             d.reliefAmplitudeKm = r.Get<float>(nameof(d.reliefAmplitudeKm), SectionType.Float);
             d.fabricDirection = r.Get<float3>(nameof(d.fabricDirection), SectionType.Float3);
             d.fabricStrength = r.Get<float>(nameof(d.fabricStrength), SectionType.Float);
@@ -192,6 +216,12 @@ namespace PlanetGen.Surface.Detail
                 d.climatePrecipitationMmYr = r.Get<float>("climate.precipitationMmYr", SectionType.Float);
                 d.climateWindMs = r.Get<float3>("climate.windMs", SectionType.Float3);
                 if (d.header.hasIce) d.climateIceFraction = r.Get<float>("climate.iceFraction", SectionType.Float);
+            }
+            if (d.header.hasMargins)
+            {
+                d.crustChangeKm = r.Get<float>("margins.crustChangeKm", SectionType.Float);
+                d.sedimentKm = r.Get<float>("margins.sedimentKm", SectionType.Float);
+                d.marginType = r.Get<byte>("margins.type", SectionType.Byte);
             }
             string err = d.Validate(d.header.vertexCount);
             if (err != null) throw new InvalidDataException("detail file is inconsistent: " + err);

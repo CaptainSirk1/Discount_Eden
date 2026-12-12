@@ -210,10 +210,10 @@ Still **Open**: what the detailing pass produces and saves.
   - `geology.bin`: the geological snapshot. Written once, never changed.
   - `environment.json`: the Surface system's physical settings (`EnvironmentSettings`, version 2 since 2026-12-11: orbit and spin settings added, older files migrate on load); view-only settings are not
     saved.
-  - `detail.bin` (added 2026-12-11, Experimental): the final detailing pass's terrain descriptors, fitted plates and feature polylines, and (contract 0.4.0) the formation climate (yearly mean, warmest and coldest month, seasonal precipitation, wind, ice), in the same
+  - `detail.bin` (added 2026-12-11, Experimental): the final detailing pass's terrain descriptors, fitted plates and feature polylines, (contract 0.4.0) the formation climate (yearly mean, warmest and coldest month, seasonal precipitation, wind, ice), and (contract 0.5.0, version 4 worlds) erosion and margins: crust thickness change, sediment, margin type. Consumers that need the surface as shown must add `margins.crustChangeKm` to this contract's crust thickness (which stays as tectonics left it), in the same
     section container (`SectionWriter`, magic `DEDETAIL`). See `Docs/World/FINAL_DETAIL_PASS.md` §4.2.1–4.2.2.
   - `terrain.json` (added 2026-12-11): the Surface system's terrain settings (`TerrainSettings`), which fix the shared
-    elevation function and so the coastlines; its version selects the function (2 since 2026-12-11, needs detail.bin; 3 for planets finalised after 2026-12-11, smooth warped base, needs detail.bin). See `Docs/World/FINAL_DETAIL_PASS.md` §3.1, §3.2, §4.2.3.
+    elevation function and so the coastlines; its version selects the function (2 since 2026-12-11, needs detail.bin; 3 for planets finalised after 2026-12-11, smooth warped base, needs detail.bin; 4 since 2026-12-12, adds erosion and margins). See `Docs/World/FINAL_DETAIL_PASS.md` §3.1, §3.2, §4.2.3.
   - Later systems (player modifications and so on) add their own files, so frequent saves never rewrite the geology.
 - `geology.bin`: magic `DEGEOLOG`, format version, a table of contents (name, element type, count, offset, stored
   and raw length, CRC-32), then the sections, each Deflate-compressed (`System.IO.Compression`). Sections:

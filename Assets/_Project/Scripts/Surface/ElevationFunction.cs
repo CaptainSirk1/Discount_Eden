@@ -55,8 +55,9 @@ namespace PlanetGen.Surface
     {
         /// <summary>1: base + additive relief detail (2026-12-11). 2: smoothed ocean base, feature profiles, grain-
         /// aligned detail scaled by the relief amplitude (2026-12-11). 3: the base blended smoothly inside each triangle
-        /// from the vertex gradients, at a gently warped position (ElevationV3, 2026-12-11).</summary>
-        public const int Version = 3;
+        /// from the vertex gradients, at a gently warped position (ElevationV3, 2026-12-11). 4: the base includes
+        /// continental erosion and margins (MarginErosion: stretched passive margins, eroded crust, sediment; 2026-12-12).</summary>
+        public const int Version = 4;
 
         /// <summary>Most octaves the CPU function evaluates: the lattice index stays within int range for planetary
         /// frequencies, and at 1500 km × 2^-27 the finest wavelength is ~1 cm.</summary>
@@ -211,7 +212,7 @@ namespace PlanetGen.Surface
         /// <summary>Segments farther than this from a triangle are not listed for it; every profile is ~0 beyond.</summary>
         public const float ReachKm = 250f;
         public const int RidgeClass = 1, TransformClass = 2, TrenchClass = 3, ArcClass = 4, CollisionClass = 5,
-                         RiftClass = 6, FractureClass = 7;
+                         RiftClass = 6, FractureClass = 7, RiftV3Class = 8;
 
         public static int ClassOf(FeatureType t) => t switch
         {
@@ -225,6 +226,23 @@ namespace PlanetGen.Surface
             FeatureType.FractureZone => FractureClass,
             _ => 0,
         };
+
+        /// <summary>The class a feature draws with in the given elevation function version. Version 3 draws no
+        /// continental strike-slip fault at this level (barely visible from orbit; the line stays in the data for finer
+        /// LODs) and draws continental rifts as broad valleys that taper at their ends (<see cref="RiftV3Class"/>).
+        /// Version 2 is unchanged.</summary>
+        public static int ClassOf(FeatureType t, int version)
+        {
+            if (version >= 3)
+            {
+                if (t == FeatureType.StrikeSlipFault) return 0;
+                if (t == FeatureType.Rift) return RiftV3Class;
+            }
+            return ClassOf(t);
+        }
+
+        /// <summary>Whether a class carries a taper (both ends) in place of a rate.</summary>
+        public static bool Tapered(int cls) => cls == TrenchClass || cls == ArcClass || cls == RiftV3Class;
 
         /// <summary>asin by its series below 0.2 (error &lt; 2e-8), as the shader (GPU asin is only good to ~1e-4 rad).</summary>
         public static float Asin(float x)
@@ -300,7 +318,7 @@ namespace PlanetGen.Surface
                                        out float ridgeKm, out float ridgeRate)
         {
             float ridgeD = 1e9f, transD = 1e9f, trenchD = 1e9f, trenchSide = 1f, arcD = 1e9f, collD = 1e9f, riftD = 1e9f,
-                  fzD = 1e9f, rate = 0f, trenchT = 1f, arcT = 1f, arcSide = 1f;
+                  fzD = 1e9f, rate = 0f, trenchT = 1f, arcT = 1f, arcSide = 1f, rift3D = 1e9f, rift3T = 1f;
             for (int k = I.triStart[tri]; k < I.triStart[tri + 1]; k++)
             {
                 int sg = I.triSeg[k];
@@ -317,6 +335,7 @@ namespace PlanetGen.Surface
                 else if (cls == CollisionClass) collD = math.min(collD, d);
                 else if (cls == RiftClass) riftD = math.min(riftD, d);
                 else if (cls == FractureClass) fzD = math.min(fzD, d);
+                else if (cls == RiftV3Class) { if (d < rift3D) { rift3D = d; rift3T = DecodeTaper(B.w, SegmentParam(p, A.xyz, B.xyz)); } }
             }
             ridgeKm = ridgeD; ridgeRate = rate;
             if (arcD < 1e8f)
@@ -326,13 +345,13 @@ namespace PlanetGen.Surface
                 arcD = math.abs(arcSide * arcD - ArcWobbleKm * SurfaceDetail.Value(q, SurfaceDetail.Salt + ArcWobbleSalt));
                 arcT *= 1f + ArcSizeVariation * SurfaceDetail.Value(q, SurfaceDetail.Salt + ArcSizeSalt);
             }
-            return Profiles(ridgeD, rate, transD, trenchSide * trenchD, trenchT, arcD, arcT, collD, riftD, fzD, footprintKm);
+            return Profiles(ridgeD, rate, transD, trenchSide * trenchD, trenchT, arcD, arcT, collD, riftD, fzD, rift3D, rift3T, footprintKm);
         }
 
         /// <summary>The narrow cross-section profiles, km (the ridge's broad swell is the ocean province's age-depth).
         /// Distances in km (1e9 = none); trench signed, + = overriding side; trenchT, arcT = taper (0 tip … 1 full).</summary>
         public static float Profiles(float ridge, float rate, float transform, float trench, float trenchT, float arc,
-                                     float arcT, float coll, float rift, float fz, float fw)
+                                     float arcT, float coll, float rift, float fz, float rift3, float rift3T, float fw)
         {
             float t = math.saturate((rate - 20f) / 60f);                            // 20 mm/yr slow … 80 fast
             float h = (1f - t) * (-0.6f * Band(ridge, 12f, fw) + 0.2f * Band(ridge - 25f, 10f, fw))   // axial valley, rift mountains
@@ -344,6 +363,9 @@ namespace PlanetGen.Surface
             h += 0.4f * math.lerp(TipDepth, 1f, arcT) * Band(arc, 70f * math.lerp(TipWidth, 1f, arcT), fw);   // arc platform; volcanoes are left to finer LODs
             h += 1f * Band(coll, 70f, fw);
             h += -1f * Band(rift, 20f, fw) + 0.4f * Band(rift - 40f, 15f, fw);
+            // version 3 continental rift: a broad valley with low shoulders, tapering at its ends
+            float rd = math.lerp(TipDepth, 1f, rift3T), rw = math.lerp(TipWidth, 1f, rift3T);
+            h += rd * (-0.6f * Band(rift3, 40f * rw, fw) + 0.2f * Band(rift3 - 80f * rw, 30f * rw, fw));
             return h;
         }
 

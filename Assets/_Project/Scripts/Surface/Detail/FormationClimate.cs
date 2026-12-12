@@ -71,9 +71,12 @@ namespace PlanetGen.Surface.Detail
     ///    mid-latitude storm belts), taken up over open water, rained out where air rises or climbs; land gives water
     ///    back by evaporation from its soil (a bucket filled by rain), so wet regions pass moisture inland and dry ones
     ///    don't; scaled to a global mean.
-    /// 5. Ice sheets from the mass balance of snow against melt: snow = precipitation in months cold enough; melt from
-    ///    positive degree-days (monthly temperature with day-to-day spread); both with the elevation-lowered temperature.
-    ///    Ice where snow outlasts melt; no ice field where no land month is cold enough to snow.
+    /// 5. Ice sheets from the mass balance of snow against melt and sublimation: snow = precipitation in months cold
+    ///    enough; melt from positive degree-days (monthly temperature with day-to-day spread); sublimation in months below
+    ///    freezing, falling with the vapour pressure; all with the elevation-lowered temperature. Ice where snow outlasts
+    ///    both; no ice field where no land month is cold enough to snow.
+    /// Ice-albedo feedback (step 2): switched on only after a warm start, and on land scaled by the snowfall (computed
+    /// once from a first temperature pass and the moisture, then the temperature is solved again with it).
     ///
     /// Deterministic (parallel loops write only their own vertex). Constants are first guesses (§9 question 7).
     /// </summary>
@@ -104,6 +107,16 @@ namespace PlanetGen.Surface.Detail
         public const float SnowAllK = 271.15f, RainAllK = 275.15f;     // all snow below −2 °C, all rain above +2 °C
         public const float DegreeDaySigmaK = 4.5f, DegreeDayFactor = 4f;   // mm water per positive degree-day
         public const float IceFullBalanceMmYr = 30f;                    // a lasting surplus this size builds a full ice sheet over the formation timescale
+        /// <summary>Sublimation of snow and ice in a month below freezing, mm water per year at 0 °C, falling with the
+        /// saturation vapour pressure (×e^(0.07·T)): ~75 mm/yr at −10 °C, ~5 mm/yr at −50 °C. Keeps dry, moderately
+        /// cold land ice-free (Dry Valleys, Ice Age Siberia) while very cold interiors still keep their ice.</summary>
+        public const float SublimationMmYr0 = 150f;
+        /// <summary>Yearly snowfall (mm water) at which the ground is fully snow-covered for the ice-albedo feedback:
+        /// dry cold land gets proportionally less of the reflective cover.</summary>
+        public const float SnowCoverRefMm = 200f;
+        /// <summary>Steady-state rounds solved before the ice-albedo feedback is switched on (warm start: places start
+        /// from their sunlight-driven temperature, so tropical highlands do not start below freezing and stay frozen).</summary>
+        public const int WarmStartRounds = 2;
 
         public static int CellsPerHemisphere(float rotationDays)
             => math.clamp((int)math.round(3f * math.sqrt(1f / math.max(rotationDays, 0.02f))), 1, 8);
@@ -164,20 +177,23 @@ namespace PlanetGen.Surface.Detail
             // 2. temperature (sea level), then elevation
             var lapse = new float[n];
             for (int i = 0; i < n; i++) lapse[i] = LapseKPerKm * math.max(elevKm[i] - sea, 0f);
-            var T0 = EnergyBalance(Q, ocean, lapse, adj, inp, o);
+            // first pass: snow cover from temperature alone (refined below once the snowfall is known)
+            var T0 = EnergyBalance(Q, ocean, lapse, adj, inp, o, null);
             var Tm = new float[Months][];
             var Tann = new float[n]; var Twarm = new float[n]; var Tcold = new float[n];
-            for (int m = 0; m < Months; m++)
+            for (int m = 0; m < Months; m++) Tm[m] = new float[n];
+            void SurfaceTemperatures()
             {
-                Tm[m] = new float[n];
-                for (int i = 0; i < n; i++) Tm[m][i] = T0[m][i] - LapseKPerKm * math.max(elevKm[i] - sea, 0f);
+                for (int m = 0; m < Months; m++)
+                    for (int i = 0; i < n; i++) Tm[m][i] = T0[m][i] - lapse[i];
+                for (int i = 0; i < n; i++)
+                {
+                    float sum = 0f, hi = float.MinValue, lo = float.MaxValue;
+                    for (int m = 0; m < Months; m++) { float v = Tm[m][i]; sum += v; hi = math.max(hi, v); lo = math.min(lo, v); }
+                    Tann[i] = sum / Months; Twarm[i] = hi; Tcold[i] = lo;
+                }
             }
-            for (int i = 0; i < n; i++)
-            {
-                float sum = 0f, hi = float.MinValue, lo = float.MaxValue;
-                for (int m = 0; m < Months; m++) { float v = Tm[m][i]; sum += v; hi = math.max(hi, v); lo = math.min(lo, v); }
-                Tann[i] = sum / Months; Twarm[i] = hi; Tcold[i] = lo;
-            }
+            SurfaceTemperatures();
             long tTemp = sw.ElapsedMilliseconds;
 
             // 3–4. circulation and moisture per season (two passes through the year; the second is kept)
@@ -276,6 +292,24 @@ namespace PlanetGen.Surface.Detail
             }
             long tMoist = sw.ElapsedMilliseconds;
 
+            // second temperature pass: the reflective snow cover on land needs snowfall (dry cold land stays dark); sea
+            // ice needs none. Precipitation and winds keep the first pass's temperatures.
+            {
+                float yearsA = math.max(o.yearLengthDays, 1f) / 365.25f;
+                var cover = new float[n];
+                for (int i = 0; i < n; i++)
+                {
+                    if (ocean[i]) { cover[i] = 1f; continue; }
+                    double snowfall = 0;
+                    for (int m = 0; m < Months; m++)
+                        snowfall += precipS[i][m / 3] / Months * math.saturate((RainAllK - Tm[m][i]) / (RainAllK - SnowAllK));
+                    cover[i] = math.saturate((float)(snowfall / SnowCoverRefMm));
+                }
+                T0 = EnergyBalance(Q, ocean, lapse, adj, inp, o, cover);
+                SurfaceTemperatures();
+            }
+            long tTemp2 = sw.ElapsedMilliseconds;
+
             // 5. ice sheets: snow against melt, only if some land month is cold enough to snow
             float coldestLand = float.MaxValue;
             for (int i = 0; i < n; i++) if (!ocean[i]) coldestLand = math.min(coldestLand, Tcold[i]);
@@ -295,6 +329,7 @@ namespace PlanetGen.Surface.Detail
                         float pMonth = precipS[i][m / 3] * years / Months;
                         snow += pMonth * math.saturate((RainAllK - T) / (RainAllK - SnowAllK));
                         melt += DegreeDayFactor * PositiveDegreeDays(T - 273.15f, DegreeDaySigmaK, daysPerMonth);
+                        if (T < 273.15f) melt += SublimationMmYr0 * math.exp(0.07f * (T - 273.15f)) * years / Months;
                     }
                     ice[i] = math.saturate((float)((snow - melt) / years / IceFullBalanceMmYr));
                 }
@@ -303,7 +338,7 @@ namespace PlanetGen.Surface.Detail
             {
                 temperatureK = Tann, warmestMonthK = Twarm, coldestMonthK = Tcold, precipitationMmYr = precip,
                 precipitationSeasonMmYr = precipS, windMs = windMean, iceFraction = ice, seaLevelKm = sea, cells = cells,
-                insolationMs = tIns, temperatureMs = tTemp - tIns, moistureMs = tMoist - tTemp
+                insolationMs = tIns, temperatureMs = tTemp - tIns + (tTemp2 - tMoist), moistureMs = tMoist - tTemp
             };
         }
 
@@ -381,7 +416,9 @@ namespace PlanetGen.Surface.Detail
         // ------------------------------------------------------------------ temperature
         /// <summary>Monthly sea-level temperature per vertex, K: a repeating year of the energy balance, the outgoing
         /// radiation's offset adjusted so the area-weighted yearly mean is inp.meanTempK.</summary>
-        static float[][] EnergyBalance(float[][] Q, bool[] ocean, float[] lapseK, MeshAdjacency adj, FormationClimateInputs inp, OrbitSpin o)
+        /// <param name="snowCover">Per vertex, how much of the ice-albedo feedback applies (0 … 1; null = all).</param>
+        static float[][] EnergyBalance(float[][] Q, bool[] ocean, float[] lapseK, MeshAdjacency adj, FormationClimateInputs inp, OrbitSpin o,
+                                       float[] snowCover)
         {
             // Per vertex (unit-sphere area a): a·C·dT/dt = a·(absorbed − OLR) + w·Σ(T_j − T_i). On an equilateral mesh the
             // cotangent Laplacian weight is 1/√3 per edge, so w = D/√3 whatever the resolution (D in W/m²/K, the
@@ -407,12 +444,15 @@ namespace PlanetGen.Surface.Detail
 
             // 1. the yearly-mean steady state (no storage term) as the starting point, the offset recalibrated as the
             // ice cover settles
-            for (int round = 0; round < 6; round++)
+            // warm start: the first rounds without the feedback, so each place starts from its sunlight-driven temperature
+            for (int round = 0; round < WarmStartRounds + 6; round++)
             {
+                float fb = round < WarmStartRounds ? 0f : 1f;
                 for (int i = 0; i < n; i++)
                 {
                     cdt[i] = 0f;
-                    rhs[i] = a[i] * ((absorb - IceAlbedo(T[i] - lapseK[i])) * Qmean[i] - A + OlrB * 273.15f);
+                    float cov = snowCover != null ? snowCover[i] : 1f;
+                    rhs[i] = a[i] * ((absorb - fb * cov * IceAlbedo(T[i] - lapseK[i])) * Qmean[i] - A + OlrB * 273.15f);
                 }
                 SolveImplicit(adj, a, cdt, w, rhs, T, cg, 400);
                 double m0 = 0; for (int i = 0; i < n; i++) m0 += T[i] * a[i];
@@ -429,7 +469,8 @@ namespace PlanetGen.Surface.Detail
                     {
                         float C = ocean[i] && T[i] > FreezeK ? OceanHeatCapacity : LandHeatCapacity;
                         cdt[i] = C / dt;
-                        rhs[i] = a[i] * (cdt[i] * T[i] + (absorb - IceAlbedo(T[i] - lapseK[i])) * Qm[i] - A + OlrB * 273.15f);
+                        float cov = snowCover != null ? snowCover[i] : 1f;
+                        rhs[i] = a[i] * (cdt[i] * T[i] + (absorb - cov * IceAlbedo(T[i] - lapseK[i])) * Qm[i] - A + OlrB * 273.15f);
                     }
                     SolveImplicit(adj, a, cdt, w, rhs, T, cg, 200);
                     if (year == SpinUpYears - 1) System.Array.Copy(T, outT[m], n);

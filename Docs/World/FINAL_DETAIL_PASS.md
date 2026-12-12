@@ -154,6 +154,25 @@ GPU and CPU (`EvalBaseV3`).
 - Not checked on a fresh Proceed (no new planet was generated); tested by switching a saved planet to version 3 in
   memory.
 
+**Continental faults and rifts in version 3** (user decision, 2026-12-11). Version 2 drew continental strike-slip
+faults with the ocean transform's profile (a 300 m groove, 8 km wide) and rifts as a 1 km valley 20 km wide with
+shoulders; with the shading exaggeration both read as trenches running through continents. Version 3:
+- **Strike-slip faults draw no profile** at this level (barely visible from orbit; the San Andreas or North Anatolian
+  faults hardly show). The lines stay in `detail.bin` for finer LODs.
+- **Rifts** (class 8, `RiftV3Class`): a broad valley 0.6 km deep and ~40 km wide with 0.2 km shoulders at ~80 km,
+  tapering at both ends like the trenches (East African Rift-like).
+- `ElevationV2.ClassOf(type, version)` picks the class; `ElevationInputs.Build` takes the world's terrain version.
+  Version 2 worlds draw as before.
+- Checked on "Planet 62523 at 2625 Myr" with version 3 in memory: the line through the continent is gone; GPU vs CPU
+  base max 0.14 m, whole function max 41.4 m / rms 0.29 m, 0 land/water differences (version 2 alone gives the
+  same 41.4 m with these features: a pre-existing version 2 outlier).
+
+**Inland pits.** Single mesh points of trapped ocean crust inside continents (20 on that planet, 0.5–2.8 km below
+sea level) show as small polygonal lakes. Kept: such depths are realistic for basins floored by ocean crust
+(Black Sea 2.2 km, south Caspian ~1 km). What is wrong in principle is their water level: the view floods anything
+below the global sea level, but an enclosed basin's level comes from its own water balance. Left to hydrology (§6,
+lakes with climate-dependent levels).
+
 **Why not a baked texture (D), for now.** A texture re-rendered when the planet changes would be a cache, which fits a
 dynamic planet, and could be redrawn on the GPU in under a second. It only pays off once the per-pixel work becomes
 expensive (for example erosion or river detail finer than the mesh); today the per-pixel version 3 base costs no
@@ -345,6 +364,13 @@ zones olive, trenches black, arcs pink, collision crests red, rifts green, strik
   win a vertex's style; they exist as features, and 2c's profiles will draw them at any resolution.
 - The fracture-zone comb is dense (one per transform end). Possible tuning: longer minimum ridge segments.
 - Continental arcs mostly lose to young orogen on active margins, since the simulation thickens those margins too.
+- **Fixed 2026-12-11 (new planets):** (1) a boundary's feature was decided once per run of one boundary kind, by the
+  majority of its points, so a convergent run that reached a continent stayed a trench across it. The crust is now
+  classified point by point (convergent: trench where either side is oceanic, collision where both are continental;
+  divergent and transform: oceanic only where both sides are), and runs split where it changes. (2) The simulation's
+  boundary can sit up to ~150 km inside a continental margin, which cut trenches into the coast (7% of trench points
+  on continental crust on "Planet 62523 at 2625 Myr"). A trench point on continental crust now moves toward the
+  subducting side, in 10 km steps up to `SideProbeKm`, until it reaches oceanic crust: 4 of 755 points remain.
 - Ocean crust age is still noisy at vertex scale, and so is the ocean-floor elevation drawn from it (pre-existing).
   2c could take ocean-floor depth from distance to the ridge instead.
 
@@ -496,6 +522,74 @@ terrain.
 The raw indices (orogeny, extension and so on) stay in `geology.bin` as the pass's inputs. Later systems should read
 the descriptors above instead. Whether they stay in the contract long-term is in §9.
 
+### 4.3 Erosion and continental margins (Experimental, 2026-12-12; elevation function version 4)
+
+**Problem.** The tectonics simulation has no erosion to sea level, and continents end in steep, uniformly thick
+blocks (median ~40 km). On the Earth-like showcase planet (seed 31415, 4000 Myr) the land stood a median 3.0 km
+above sea level, with no shelves, and the formation climate turned half the land to ice.
+
+**Decided (user, 2026-12-12): in the detail pass, not in tectonics.** The pass knows the final water amount and
+sea level; shelves (Earth's average ~80 km wide) are narrower than the mesh spacing (~150 km), so the pass would have
+to reshape them anyway; and tectonics stays unchanged (no re-baselining). What is given up: erosion feeding back into
+the simulation over time. Shelf width follows the margin type, using the fitted plates and features, and sediment
+never crosses a plate boundary (user requirement).
+
+**Method** (`Surface/Detail/MarginErosion.cs`, run by `FinalDetailPass.AddMargins` before the formation climate,
+only for terrain version ≥ 4):
+1. **Margin type** of each vertex within 400 km of a continent's edge (crust fraction 0.5), from features nearby:
+   trench within 300 km → active; transform or strike-slip within 200 km → transform; ridge or rift within 300 km →
+   young rift; otherwise passive.
+2. **Passive-margin stretching:** each oceanic vertex next to the continent (same plate) is thickened to 35% of the
+   way to its continental neighbours' thickness, taking the material from them (conserved; never below 25 km).
+3. **Erosion** of continental land: height above sea H = Hb + (H₀ − Hb)·max(exp(−t/150 Myr), 0.1), where t is the
+   time since the last mountain building (`lastOrogenyMyr`; the crust's age if never) and the base level Hb rises from
+   0 at the coast to 0.45 km inland (scale 1000 km; rivers need a gradient). The 0.1 floor keeps a trace of old
+   relief, so interiors follow the geology rather than the coast distance. The crust is thinned until the isostatic
+   elevation (`TMath.ElevationKm`) gives H, never below 25 km.
+4. **Routing:** priority flood from the ocean (interior basins spill; below-sea basins under 0.5% of the surface are
+   lakes and are drained through). Eroded crust becomes sediment by mass (2.8 → 2.4 g/cm³) and is summed down the
+   drainage to river mouths. Routing is downhill, not to the nearest coast, so mountains near active margins can
+   drain to the passive side.
+5. **Deposition** at each mouth, over marine vertices of the mouth's plate only, nearest first: passive: shelf filled
+   to 130 m below sea level out to 350 km; then the continental rise (to 1.5 km below sea level, at most 4 km thick,
+   within 1200 km); then a deep-sea fan (exp(−d/800 km) weighting, within 2500 km, same depth cap). Transform and
+   young rift: the mouth vertex filled to 1 km below sea level (upper slope), then rise and fan. Active: the mouth
+   filled to 1 km below sea level (forearc), the rest subducted. Anything the plate's ocean can't hold is recycled
+   into subduction (Earth's deep-sea sediment mostly is). Sediment raises the floor 0.4 km per km (Airy, under water).
+6. **Sea level** depends on the result and the result on it, so it is solved: bisection (18 steps) on S such that
+   the water over the resulting surface gives S.
+
+Saved in `detail.bin` (contract 0.5.0; 0.4.0 files still read, without these sections): `margins.crustChangeKm` (thickness change from stretching and erosion, km),
+`margins.sedimentKm` (km), `margins.type` (`MarginType`), and the volumes and solved sea level in the header. The
+geology's crust thickness stays as tectonics left it; `ElevationInputs.Build` adds the change and the sediment for
+version 4. Open-ocean smoothing skips vertices with margin changes (it flattened the shelves into the deep floor).
+
+**Verification** (showcase planet "Showcase 31415 (Earth-like)", 25,794 vertices, 1 Earth ocean, 14 °C; computed in
+memory, the save unchanged):
+- **Compiles**; no console errors. **Deterministic:** two runs identical at every vertex. **detail.bin round trip:**
+  exact (1.5 MB). **Agreement test** (20,000 points, version 4): GPU vs CPU max 0.76 m, 0 land/water differences.
+- **Heights:** land height above sea level p10/50/90/max 0.39/0.61/1.04/2.63 km (before 2.25/3.02/4.14). Land 20.2%
+  of the surface (unchanged). Shelf (0–300 m deep) 1.6% of the surface (before 0.1%), almost all on passive margins.
+- **Volumes:** 1.6e9 km³ of crust eroded; ~8e7 km³ of sediment stays on the margins, the rest is recycled into
+  subduction; sea level rises only ~0.1 km. Sediment wedges up to 15 km thick.
+- **Climate on the lowered land:** land mean temperature median 19 °C (before −20 °C), warmest month median 26 °C,
+  precipitation median 511 mm/yr, 23% of land under 250 mm/yr, no ice (no land near the poles on this seed).
+- **Cost:** ~1.8 s for this step (20 sea-level evaluations); the whole detail pass ~10.5 s at Proceed (the climate
+  is most of it).
+
+**Known limitations:**
+- **The low sea level is inherited.** This planet's oceans cover 80% of the surface (Earth 71%), so 1 Earth ocean
+  fills them only to 1.3 km below the ridge datum. Erosion therefore has to thin the crust a lot: 921 vertices reach
+  the 25 km floor. More water, or more continental crust from tectonics, would keep the crust thicker. Which knob,
+  and whether to change defaults, is §9 question 10.
+- **Shelves are one vertex wide** at this mesh spacing and barely read from orbit. Drawing them finer than the mesh
+  (from distance to the coast, like the ocean depth from the ridge) belongs to the coastline step (§7).
+- **Not in the tectonics preview yet.** The planet seen before Proceed is the uneroded one. Running this step in the
+  preview needs the plate fit on the live mesh (~2.5 s with the descriptors), so it can't run every frame; a
+  paused-only or background version is unbuilt.
+- The sediment routing ignores lakes (it passes through them) and is replaced by hydrology later.
+- All constants are first guesses.
+
 ## 5. Formation climate
 
 A coarse climate, computed once by Proceed to shape terrain and drainage (step 4). It is not the gameplay climate:
@@ -627,6 +721,96 @@ level; its saved environment is 33 °C, tilt 78°):
 - Sea ice changes the heat capacity and albedo but isn't stored as a field.
 - The cell-count scaling, the diffusion and albedo constants and all rain rates are calibrated on one geography.
 
+### 5.1.1 Snow and ice fixes (Experimental, 2026-12-12)
+
+**Problem (user, 2026-12-12):** on the Earth-like showcase (version 3, land ~3 km high) snow and ice filled the dry
+land at every latitude. Measured: equatorial land at 3.3 km averaged −11 °C (a real tropical highland at that height
+is ~+9 °C); 52 % of land iced, 41 % even at 0–10°; land ice 62 % where precipitation was under 100 mm/yr and 22 % at
+250–500. Nothing had a flipped sign; two gaps in the model combined:
+1. **Ice-albedo lock-in.** The temperature solve started from the global mean everywhere, so high land started below
+   freezing even at the equator, took the full snow albedo (up to ~120 W/m² less sunlight) and stayed in the cold
+   state. The global-mean calibration then warmed everything else (tropical ocean 33 °C). The feedback also counted
+   temperature only, so dry land got the reflective cover without any snow.
+2. **No sublimation.** Snowfall only had to beat melt by 30 mm/yr, so cold deserts glaciated.
+
+**Changes (decided, user 2026-12-12):**
+- **Warm start:** the first 2 steady-state rounds run without the feedback (`WarmStartRounds`), so each place starts
+  from its sunlight-driven temperature.
+- **Snow cover needs snowfall:** after the moisture pass, the temperature is solved again with the land's feedback
+  scaled by yearly snowfall / 200 mm (`SnowCoverRefMm`); sea ice keeps the full feedback. Rain and wind keep the
+  first pass's temperatures.
+- **Sublimation** in the ice balance in months below freezing: 150 mm/yr × e^(0.07·T °C) (~75 mm/yr at −10 °C,
+  ~5 at −50 °C; `SublimationMmYr0`).
+
+**Verification** (showcase planet, 25,794 vertices, computed in memory; land annual mean by latitude from the spin pole):
+
+| | 0–10° | 20–30° | 40–50° | 60–70° | Tropical ocean | Land iced |
+|---|---|---|---|---|---|---|
+| Version 3, 14 °C, before | −11 °C | −14 °C | −31 °C | −29 °C | 33 °C | 52 % |
+| Version 3, 14 °C, after | +7 °C | +2 °C | −18 °C | −24 °C | 28.5 °C | 5 % (none below 30°) |
+| Version 4, 14 °C, after | +23 °C | +18 °C | +2 °C | −11 °C | 28.4 °C | 0 % (summers melt) |
+| Version 4, 3 °C, after | +16 °C | +10 °C | −11 °C | −27 °C | 20.8 °C | 2 % (24 % at 50–60°) |
+
+Land ice by precipitation band (version 4, 3 °C): 1–3 % in every band (before: most where driest). Polar deserts
+(~35 mm/yr) stay mostly bare, like Ice Age Siberia. Deterministic (two runs identical). Cost: the second temperature
+pass adds ~2.5 s (climate ~12 s at Proceed in total; was ~9.5 s).
+
+**Known limitations:** the cover is computed once (no further iteration); without ice flow, ice still covers only
+where snow outlasts ablation; this planet has no polar land, so polar ice sheets on land are untested.
+
+### 5.2 Surface look from orbit (Experimental, 2026-12-11; view only)
+
+**Problem.** After version 3 the coastlines no longer followed the mesh, but land still looked blobby: colour came only
+from rock composition, blended smoothly between vertices ~150 km apart, and the relief shading was exaggerated the
+same way at every sun angle, so the planet read like a shaded relief map.
+
+**Decided** (user, 2026-12-11): three view changes before hydrology. None changes saved data or the elevation function.
+- **Relief shading follows the sun angle.** From orbit, mountains stand out near the day/night line and hardly at
+  noon. The slope part of the shading normal is scaled by `lerp(1, reliefAtNoon, μ)`, μ = cos(sun zenith).
+  Setting *Relief at noon* (default 0.3; 1 = as before).
+- **Shelf water tint.** Sediment held in shallow water scatters light back: water over the shelves gets a lighter,
+  greener tint, fading to nothing by ~150 m depth, made patchy by noise (200 km). Setting *Shelf water tint*
+  (default 1). River plumes come with hydrology.
+- **Abiotic surface cover from the formation climate** (final planets). Setting *Surface cover* (default 1).
+  - **No vegetation:** the planet has no life until the player brings it (the weathering model has no life either).
+    Vegetation will join this when a biosphere exists.
+  - Per pixel, read at the same (warped, for version 3) position as the base: precipitation, warmest-month
+    temperature and glacier ice. Only land vertices' climate is blended on land.
+  - **Classes**, as multipliers of the rock mix: bare rock ×0.62 on steeper slopes (true slope above ~1% at the
+    mesh scale) and on the crests of the detail relief; fine sediment ×1.15 in the lowlands; sand and dust (bright,
+    ×1.35–1.65) where it is dry (below ~150 mm/yr) and flat; damp ground ×0.62 where it is wet (above ~700 mm/yr).
+    Boundaries frayed by noise at 350 km and 60 km.
+  - **Snow** where the warmest month stays below freezing at the pixel's own height (the stored temperature
+    corrected by 6.5 K/km from the vertex height), if at least ~120 mm/yr falls; **glaciers** from the stored ice
+    fraction, bluer. So snowlines follow the ridges of the detail relief rather than the mesh.
+  - The view smooths the precipitation over mesh neighbours (3 passes, log space) before upload: per-vertex rainfall
+    jumps sharply (land beside lakes gets the lake's moisture), and blending it traced triangles and vertex fans.
+    The stored climate is unchanged.
+
+**Code:** `SurfaceCover` and the shading and water terms in `SurfaceNatural.shader`; settings, the per-vertex climate
+buffer (`_NvClimate`: mean K, warmest month K, precipitation, ice) and `SmoothedPrecipitation` in
+`PlanetEnvironment.cs`. The triangle buffers are now bound on every final planet (version 2 reads the climate in
+the drawn triangle).
+
+**Verified** (2026-12-11; "Planet 62523 at 2625 Myr", 23,496 vertices, version 3 switched on in memory):
+- Compiles; the shader compiles with no messages.
+- A temporary false-colour output showed the classes where expected: sand and dust across the dry continental
+  interior, damp ground in a band along the wetter coasts, bare rock in the southern mountains. After smoothing the
+  precipitation, no triangle or vertex-fan shapes.
+- Renders with the sun at 35° from the zenith: brighter dusty interior, darker wet margins, calmer relief shading.
+- **Cost:** 1920×1080 with the continent filling the view, fastest of 8 runs: 6.0 ms without the three terms,
+  7.4 ms with them (~1.4 ms). Medians were dominated by editor noise (23–27 ms).
+
+**Known limitations and what this planet couldn't show:**
+- This planet is warm (warmest month 18–54 °C on land): no snow or glaciers to check. Its land stands 1.4–3.1 km
+  above sea level with almost no shelf (83 ocean vertices shallower than 200 m), so the shelf tint barely appears.
+  Both need checking on a cooler planet with shelves.
+- A barren planet's colour range is inherently narrow (Mars-like); most of Earth's contrast from orbit is
+  vegetation. The rock pigment dominates.
+- The angular patterns from version 2's grain detail noise remain (§3.2).
+- Not yet: salt flats in closed dry basins, dune fields aligned with the wind, river sediment and plumes, wet-tropics
+  laterite vs desert varnish (these need hydrology or the wind field in the view).
+
 ## 6. Hydrology
 
 Proposed. Drainage comes from the terrain; rivers don't come first.
@@ -747,7 +931,7 @@ Each step adds its own sections, so each is a minor contract version.
 2. **Tectonic features and fields.** Ridges, transforms, trenches, rifts and orogen crests, plus relief amplitude,
    grain and style. Needs no climate; all the inputs exist.
 3. **Formation climate.** Implemented (Experimental, §5.1): version 2 with orbit, spin, seasons and ice mass balance.
-4. **Hydrology and erosion.**
+4. **Hydrology and erosion.** Erosion and margins implemented first (§4.3, version 4); hydrology to follow.
 5. **Coastline character.**
 
 Verification for each step (CLAUDE.md): compiles; runs in Unity; correct (visual inspection, plus checks such as
@@ -783,3 +967,8 @@ cost measured at 20k vertices and at the largest supported mesh.
    (skeletonise them into centre lines); (b) segment the final velocity field into rigid plates and place crisp
    boundaries between them, classified by relative motion, as an elaboration that must agree with the coarse fields;
    (c) narrow the boundaries in the tectonics simulation itself. Implemented in §4.2.2.
+10. **Land area and continental freeboard (2026-12-12, §4.3).** With erosion, land stands Earth-like but covers only
+    ~20% of the showcase planet (Earth ~29%), and crust is thinned hard because the sea sits low (oceans cover 80% of
+    the surface). Options: raise the default water amount; raise the tectonics default for initial continental crust
+    (a settings change, but it needs the batch comparison against the baseline); or accept smaller land on such
+    planets. Open: measure on several seeds first.

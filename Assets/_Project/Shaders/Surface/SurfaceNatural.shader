@@ -41,6 +41,9 @@ Shader "PlanetGen/SurfaceNatural"
         [HideInInspector] _CrackFreq ("Crack frequency", Float) = 21
         [HideInInspector] _MagmaDetail ("Magma detail", Float) = 1
         [HideInInspector] _Seams ("Primordial seams", Float) = 1
+        [HideInInspector] _ReliefNoon ("Relief shading with the sun overhead (1 = as at the terminator)", Float) = 1
+        [HideInInspector] _Cover ("Surface cover from the formation climate (0 = off)", Float) = 0
+        [HideInInspector] _ShelfTint ("Sediment tint of shallow water (0 = off)", Float) = 0
         // ocean mist (Docs/Surface/ATMOSPHERE_VIEW.md), set per redraw from the climate state
         [HideInInspector] _Mist ("Mist amount", Float) = 0
         [HideInInspector] _SteamSea ("Steam blanket over the basins", Float) = 0
@@ -74,6 +77,9 @@ Shader "PlanetGen/SurfaceNatural"
             float _DetailFreq, _DetailOctaves, _DetailRelief, _DetailAlbedo, _BumpScale, _CrackFreq, _MagmaDetail, _Seams;
             float _BaseSlopeScale;                // version 3: relief exaggeration / planet radius km (slope of the base)
             StructuredBuffer<uint> _NvColor;      // version 3: per-vertex rock colour (Color32, sRGB), read at the warped position
+            // surface look (Docs/World/FINAL_DETAIL_PASS.md §5.2)
+            float _ReliefNoon, _Cover, _ShelfTint;
+            StructuredBuffer<float4> _NvClimate;  // final planet, per vertex: formation climate (mean K, warmest month K, precipitation mm/yr, ice fraction)
             // ocean mist
             float _Mist, _SteamSea, _MistLevel, _MistFreq, _MistPhase;
 
@@ -171,6 +177,47 @@ Shader "PlanetGen/SurfaceNatural"
                 return normalize(abs(det) * n - grad);
             }
 
+            // Abiotic surface cover from the formation climate (final planets): bare rock on slopes and ridges,
+            // sediment in the lowlands, sand seas where it is dry and flat, darker damp ground where it is wet, snow
+            // where the warmest month stays below freezing at the pixel's own height, and glaciers. No vegetation:
+            // the planet has no life until the player brings it. Boundaries broken up by noise.
+            float3 SurfaceCover(float3 rock, float3 pd, uint t, float3 w, float hKm, float slope, float ridge, float fwd)
+            {
+                uint ia = _EvTri[t * 3], ib = _EvTri[t * 3 + 1], ic = _EvTri[t * 3 + 2];
+                // land climate only: a vertex under the sea has the ocean's climate, which would trace its triangle fan
+                // into the land around it
+                float3 hv = float3(_EvVertBase[ia].w, _EvVertBase[ib].w, _EvVertBase[ic].w);
+                float3 wl = w * saturate((hv - _SeaLevel) / 0.05 + 0.5);
+                float sl = wl.x + wl.y + wl.z;
+                w = sl > 1e-4 ? wl / sl : w;
+                float4 cl = w.x * _NvClimate[ia] + w.y * _NvClimate[ib] + w.z * _NvClimate[ic];
+                float hRef = dot(w, hv);
+                // the climate was computed at the vertex heights: correct to the pixel's height (6.5 K/km above sea level)
+                float dh = max(hKm - _SeaLevel, 0.0) - max(hRef - _SeaLevel, 0.0);
+                float warmC = cl.y - 273.15 - 6.5 * dh;
+                float precip = max(cl.z, 0.0);
+                float f1 = _EvRadiusKm / 350.0, f2 = _EvRadiusKm / 60.0;
+                float nA = SD_Fbm(pd * f1, 4, 501u, fwd * f1);           // regional
+                float nB = SD_Fbm(pd * f2, 3, 502u, fwd * f2);           // local mottling
+                // humidity 0 (arid, < ~150 mm/yr) … 1 (humid, > ~700 mm/yr), boundaries frayed
+                float humid = saturate((log(max(precip, 1.0)) - log(150.0)) / (log(700.0) - log(150.0)) + 0.25 * nA);
+                // bare rock: steeper slopes (true slope, ~1% over the mesh scale) and the crests of the detail relief
+                float bare = saturate(slope / 0.012 + 0.7 * ridge + 0.35 * nB - 0.2);
+                float3 fresh = rock * 0.62;                              // unweathered, rough and shadowed: darker
+                float3 sediment = rock * 1.15;                           // fine weathered material in the lowlands
+                float3 sand = saturate(rock * float3(1.65, 1.55, 1.35)); // sorted grains and dust of the local rock, bright and dry
+                float3 damp = rock * 0.62;                               // wet ground and soils are darker
+                float sandy = (1.0 - humid) * saturate(1.0 - slope / 0.012) * saturate(0.6 - ridge) * saturate(0.75 + 0.6 * nB);
+                float3 low = lerp(lerp(sediment, damp, humid), sand, sandy);
+                float3 c = lerp(low, fresh, bare);
+                // permanent snow and glaciers
+                float snowT = saturate((1.0 - warmC) / 4.0 + 0.3 * nB);
+                float snow = max(snowT * saturate(precip / 120.0), saturate(cl.w * (1.3 + 0.5 * nA)));
+                float3 snowCol = lerp(float3(0.78, 0.8, 0.84), float3(0.62, 0.69, 0.77), saturate(cl.w));   // glacier ice bluer
+                c = lerp(c, snowCol, snow);
+                return lerp(rock, c, _Cover);
+            }
+
             half4 frag (v2f i, uint prim : SV_PrimitiveID) : SV_Target
             {
                 float3 L = normalize(_SunDir.xyz);
@@ -204,10 +251,12 @@ Shader "PlanetGen/SurfaceNatural"
                 float baseKm = i.detail.w;
                 float4 rockIn = i.albedo;
                 float3 nIn = n;
+                uint covT = prim; float3 covW = float3(1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0);   // where the climate is read
                 [branch] if (_ElevVersion >= 3.0)
                 {
                     uint tw; float3 ww;
                     baseKm = EV3_BaseKm(pd, prim, _EvRadiusKm, tw, ww);
+                    covT = tw; covW = ww;
                     uint ca = _NvColor[_EvTri[tw * 3]], cb = _NvColor[_EvTri[tw * 3 + 1]], cc = _NvColor[_EvTri[tw * 3 + 2]];
                     float4 col = ww.x * float4(ca & 255u, (ca >> 8) & 255u, (ca >> 16) & 255u, ca >> 24)
                                + ww.y * float4(cb & 255u, (cb >> 8) & 255u, (cb >> 16) & 255u, cb >> 24)
@@ -251,7 +300,28 @@ Shader "PlanetGen/SurfaceNatural"
                 // seams (after the glow): the final, narrow cracks as dark glass; plates mottled by the roughness
                 float seam = CrackMask(crackD, CrackWMin, xCells);
                 rock *= (1.0 - 0.85 * primordial * seam) * (1.0 - 0.3 * primordial * saturate(0.5 + rough));
+                // ---- surface cover (final planets; version 2 reads the climate in the drawn triangle)
+                [branch] if (_Cover > 0.0 && _ElevVersion >= 2.0)
+                {
+                    if (_ElevVersion < 3.0)
+                    {
+                        covW = max(EV3_Weights(pd, _EvVertBase[_EvTri[prim * 3]].xyz, _EvVertBase[_EvTri[prim * 3 + 1]].xyz,
+                                               _EvVertBase[_EvTri[prim * 3 + 2]].xyz), 0.0);
+                        covW /= max(covW.x + covW.y + covW.z, 1e-12);
+                    }
+                    float exag = max(_BaseSlopeScale * _EvRadiusKm, 1e-3);
+                    float cn = dot(nIn, s);
+                    float slope = length(nIn - s * cn) / max(cn, 0.05) / exag;   // true slope of the broad relief
+                    float ridge = detailKm / max(_DetailRelief, 1e-3);          // crests > 0, hollows < 0
+                    rock = SurfaceCover(rock, pd, covT, covW, hKm, slope, ridge, fwd);
+                }
                 float3 nl = BumpNormal(nIn, i.wpos, _BumpScale * detailKm);
+                // relief shading fades as the sun climbs: from orbit, mountains read near the terminator, hardly at noon
+                {
+                    float mu = saturate(dot(s, L));
+                    float cs = dot(nl, s);
+                    nl = normalize(s * cs + (nl - s * cs) * lerp(1.0, _ReliefNoon, mu));
+                }
 
                 float3 water;
                 if (_Frozen > 0.5) water = _SeaIce.rgb;
@@ -259,6 +329,13 @@ Shader "PlanetGen/SurfaceNatural"
                 {
                     float3 t2 = exp(-2.0 * _Absorb.rgb * (max(dKm, 0.0) * 1000.0));
                     water = _WaterDeep.rgb * (1.0 - t2) + rock * t2 + _SkyRefl.rgb;
+                    // sediment held in shallow shelf water scatters light back: lighter, greener coastal seas, clear by
+                    // ~150 m; patchy. (Rivers will add plumes with hydrology.)
+                    float dM = max(dKm, 0.0) * 1000.0;
+                    float fT = _EvRadiusKm / 200.0;
+                    float turb = _ShelfTint * pow(saturate(1.0 - dM / 150.0), 2.0)
+                               * saturate(0.65 + 0.5 * SD_Fbm(pd * fT, 3, 503u, fwd * fT));
+                    water += turb * float3(0.025, 0.045, 0.035);
                 }
                 float3 albedo = lerp(rock, water, wet);
                 float3 nn = normalize(lerp(nl, s, wet));              // water is flat
