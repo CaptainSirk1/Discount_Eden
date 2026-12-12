@@ -35,6 +35,7 @@ Shader "PlanetGen/SurfaceNatural"
         [HideInInspector] _DetailFreq ("Detail frequency", Float) = 4
         [HideInInspector] _DetailOctaves ("Detail octaves", Float) = 7
         [HideInInspector] _DetailRelief ("Detail relief km", Float) = 0.6
+        [HideInInspector] _ElevVersion ("Elevation function version (2: features and grain streams)", Float) = 1
         [HideInInspector] _DetailAlbedo ("Detail albedo", Float) = 0.15
         [HideInInspector] _BumpScale ("Bump scale", Float) = 0
         [HideInInspector] _CrackFreq ("Crack frequency", Float) = 21
@@ -61,6 +62,7 @@ Shader "PlanetGen/SurfaceNatural"
             #pragma target 4.5
             #include "UnityCG.cginc"
             #include "SurfaceDetail.hlsl"
+            #include "ElevationV2.hlsl"
 
             float4 _SunDir;
             float _Ambient, _EmissionExposure, _Glint, _Shininess;
@@ -68,6 +70,7 @@ Shader "PlanetGen/SurfaceNatural"
             float _SeaLevel, _ShowWater, _Frozen;
             float4 _WaterDeep, _SkyRefl, _SeaIce, _Absorb;   // linear; _Absorb: per metre
             // detail
+            float _ElevVersion, _EvRadiusKm;
             float _DetailFreq, _DetailOctaves, _DetailRelief, _DetailAlbedo, _BumpScale, _CrackFreq, _MagmaDetail, _Seams;
             // ocean mist
             float _Mist, _SteamSea, _MistLevel, _MistFreq, _MistPhase;
@@ -76,6 +79,8 @@ Shader "PlanetGen/SurfaceNatural"
             {
                 float4 vertex : POSITION; float3 normal : NORMAL; fixed4 color : COLOR;
                 float4 emission : TEXCOORD1; float4 detail : TEXCOORD2;
+                // elevation function version 2 (ElevationInputs): the grain tensor and relief
+                float4 fab0 : TEXCOORD3; float4 fab1 : TEXCOORD4; float4 oc : TEXCOORD5;
             };
             struct v2f
             {
@@ -87,6 +92,7 @@ Shader "PlanetGen/SurfaceNatural"
                 float3 wpos : TEXCOORD3;
                 float4 detail : TEXCOORD4;     // material coordinate, elevation km
                 float3 dir : TEXCOORD5;        // direction in the planet frame (mist: fixed to the planet, not the plates)
+                float4 fab0 : TEXCOORD6; float4 fab1 : TEXCOORD7; float4 oc : TEXCOORD8;
             };
 
             v2f vert (appdata v)
@@ -103,6 +109,7 @@ Shader "PlanetGen/SurfaceNatural"
                 o.emission = v.emission;
                 o.detail = v.detail;
                 o.dir = normalize(v.vertex.xyz);
+                o.fab0 = v.fab0; o.fab1 = v.fab1; o.oc = v.oc;
                 return o;
             }
 
@@ -162,7 +169,7 @@ Shader "PlanetGen/SurfaceNatural"
                 return normalize(abs(det) * n - grad);
             }
 
-            half4 frag (v2f i) : SV_Target
+            half4 frag (v2f i, uint prim : SV_PrimitiveID) : SV_Target
             {
                 float3 L = normalize(_SunDir.xyz);
                 float3 n = normalize(i.nrm);
@@ -173,9 +180,24 @@ Shader "PlanetGen/SurfaceNatural"
                 float3 mc = normalize(i.detail.xyz);
                 float fw = max(length(ddx(mc)), length(ddy(mc)));
                 int oct = (int)_DetailOctaves;
-                // relief: the shared elevation function's detail term (ElevationFunction.DetailKm), additive octaves
-                float relief = SD_FbmAdditive(mc * _DetailFreq, oct, 0u, fw * _DetailFreq);
-                float hKm = i.detail.w + _DetailRelief * relief;
+                // relief: the shared elevation function (ElevationFunction.ElevationKm), additive octaves.
+                // Version 1: isotropic detail on the material coordinate. Version 2 (final planets): feature profiles
+                // and grain-aligned detail in the planet frame (ElevationV2.hlsl).
+                float3 pd = normalize(i.dir);
+                float fwd = max(length(ddx(pd)), length(ddy(pd)));
+                float relief, detailKm;
+                [branch] if (_ElevVersion >= 2.0)
+                {
+                    detailKm = EV_HeightAboveBaseKm(pd, pd * _DetailFreq, i.fab0, i.fab1, i.oc, prim, oct, _DetailRelief,
+                                                    _EvRadiusKm, fwd * _DetailFreq, 2.0 * fwd * _EvRadiusKm);   // profiles: ~2 px filter
+                    relief = detailKm / max(_DetailRelief, 1e-3);
+                }
+                else
+                {
+                    relief = SD_FbmAdditive(mc * _DetailFreq, oct, 0u, fw * _DetailFreq);
+                    detailKm = _DetailRelief * relief;
+                }
+                float hKm = i.detail.w + detailKm;
 
                 // ---- water per pixel (antialiased shoreline)
                 float dKm = _SeaLevel - hKm;
@@ -204,7 +226,7 @@ Shader "PlanetGen/SurfaceNatural"
                 // seams (after the glow): the final, narrow cracks as dark glass; plates mottled by the roughness
                 float seam = CrackMask(crackD, CrackWMin, xCells);
                 rock *= (1.0 - 0.85 * primordial * seam) * (1.0 - 0.3 * primordial * saturate(0.5 + rough));
-                float3 nl = BumpNormal(n, i.wpos, _BumpScale * _DetailRelief * relief);
+                float3 nl = BumpNormal(n, i.wpos, _BumpScale * detailKm);
 
                 float3 water;
                 if (_Frozen > 0.5) water = _SeaIce.rgb;

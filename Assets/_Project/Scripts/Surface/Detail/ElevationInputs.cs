@@ -1,0 +1,252 @@
+using PlanetGen.Tectonics;
+using Unity.Mathematics;
+
+namespace PlanetGen.Surface.Detail
+{
+    /// <summary>
+    /// Per-vertex inputs of the version 2 elevation function (Docs/World/FINAL_DETAIL_PASS.md §4.2.3, Experimental),
+    /// derived deterministically from the geology and the terrain descriptors (detail.bin); not saved. The shader gets
+    /// them as vertex streams and the CPU function interpolates them with the same barycentric weights, so both evaluate
+    /// the same <see cref="ElevationV2"/> formula.
+    ///
+    /// Feature profiles use the exact great-circle distance to the feature segments, evaluated per pixel (shader) or per
+    /// point (CPU) over a per-triangle list of nearby segments, so they are sharp at any resolution even though the
+    /// mesh spacing (~150 km) is wider than a trench. (Interpolating per-vertex distances was tried first: it draws
+    /// false features wherever the nearest feature changes within a triangle.) The grain and relief are smooth
+    /// fields and are interpolated.
+    /// </summary>
+    public sealed class ElevationInputs
+    {
+        const int OceanSmoothPasses = 3;
+
+        /// <summary>Base elevation, km: the isostatic elevation (TMath.ElevationKm) with the sea-floor age taken from the
+        /// distance to the ridge instead of the simulation's crust age, and the open ocean floor's remaining vertex noise
+        /// smoothed. Interpolated, as the version 1 base.</summary>
+        public float[] baseKm;
+        /// <summary>The feature profiles evaluated at each vertex, km: added to the base for the sea level, which is
+        /// computed per vertex (the shader evaluates the profiles per pixel).</summary>
+        public float[] vertexProfileKm;
+        /// <summary>Feature segments on the unit sphere: segA = (start, class × orientation), segB = (end, rate mm/yr).
+        /// Class: ElevationV2.ClassOf; a trench's orientation is −1 when its overriding plate is on the right of
+        /// start → end.</summary>
+        public float4[] segA, segB;
+        /// <summary>Per triangle t, the candidate segments are triSeg[triStart[t] .. triStart[t+1]).</summary>
+        public int[] triStart, triSeg;
+        /// <summary>Grain tensor s·g·gᵀ (g the fabric direction, s its strength) and relief: (xx, yy, zz, relief km).</summary>
+        public float4[] fab0;
+        /// <summary>(xy, xz, yz, 0).</summary>
+        public float4[] fab1;
+        /// <summary>Ocean province: (sea-floor age from the ridge distance Myr, ocean fraction 1 − crust fraction, nearest
+        /// ridge's spreading rate mm/yr, 0).</summary>
+        public float4[] ocean;
+        /// <summary>Factor applied to the simulation's spreading rates (time calibration, see Build); 1 = none.</summary>
+        public float rateScale = 1f;
+
+        public int VertexCount => baseKm.Length;
+
+        public static ElevationInputs Build(GeologicalSnapshot s, TerrainDescriptors d)
+        {
+            int n = s.VertexCount;
+            var h = s.header;
+            var P = new TectonicParams { oceanThick = h.oceanicThicknessKm, contThick = h.continentalThicknessKm };
+            var pos = s.position;
+            var adj = new MeshAdjacency(pos, s.triangles);
+            var geo = new GeologySampler(s);
+            float Rk = h.physicalRadiusKm;
+
+            // ---- ocean province: sea-floor age from the distance to the nearest ridge and its spreading rate (replaces
+            // the simulation's crust age in the depth, which is noisy at vertex scale; §4.2.4)
+            var ridge = FeatureDistance.Of(d.features, f => f.type == FeatureType.RidgeSegment, pos, adj, geo, Rk, float.MaxValue);
+            var oceanF = new float4[n];
+            for (int i = 0; i < n; i++)
+            {
+                float rate = ridge.point[i] >= 0 ? ridge.Rate(i) : 0f;
+                float age = ridge.point[i] >= 0 ? ElevationV2.RidgeAgeMyr(ridge.km[i], rate) : ElevationV2.AgeCapMyr;
+                float cf = TMath.CrustFrac(s.crustThicknessKm[i], P);
+                oceanF[i] = new float4(age, 1f - cf, rate, 0f);
+            }
+            // time calibration: the simulation's plates spread several times slower than Earth's, which would make most
+            // of the ocean floor older than any real sea floor and squeeze every ridge swell into a narrow band. Spreading
+            // rates are scaled so the median ocean-floor age is TargetMedianAgeMyr (Earth ~60 Myr); relative rates,
+            // and so the pattern of fast and slow ridges, are kept. The scale is applied to the ridge segments too, so
+            // the per-pixel terms use the same rates.
+            var oceanAges = new System.Collections.Generic.List<float>();
+            for (int i = 0; i < n; i++) if (oceanF[i].y > 0.5f && ridge.point[i] >= 0) oceanAges.Add(oceanF[i].x);
+            float rateScale = 1f;
+            if (oceanAges.Count > 0)
+            {
+                oceanAges.Sort();
+                rateScale = math.clamp(oceanAges[oceanAges.Count / 2] / ElevationV2.TargetMedianAgeMyr, 1f, ElevationV2.MaxRateScale);
+            }
+            for (int i = 0; i < n; i++)
+            {
+                float rate = oceanF[i].z * rateScale;
+                float age = ridge.point[i] >= 0 ? ElevationV2.RidgeAgeMyr(ridge.km[i], rate) : ElevationV2.AgeCapMyr;
+                oceanF[i] = new float4(math.min(age, 10f * ElevationV2.AgeCapMyr), oceanF[i].y, rate, 0f);
+            }
+
+            // ---- base: isostatic elevation with the ridge age (the age term only acts on oceanic crust, (1 − cf), so
+            // continents are unchanged and margins blend by crust fraction); open-ocean vertices (themselves and all
+            // neighbours oceanic) smoothed
+            var e = new float[n]; var ocean = new bool[n];
+            for (int i = 0; i < n; i++)
+            {
+                e[i] = TMath.ElevationKm(s.crustThicknessKm[i], oceanF[i].x, P);
+                ocean[i] = oceanF[i].y > 0.5f;
+            }
+            var open = new bool[n];
+            for (int i = 0; i < n; i++)
+            {
+                bool o = ocean[i];
+                for (int k = adj.start[i]; k < adj.start[i + 1] && o; k++) o = ocean[adj.nb[k]];
+                open[i] = o;
+            }
+            for (int pass = 0; pass < OceanSmoothPasses; pass++)
+            {
+                var prev = (float[])e.Clone();
+                for (int i = 0; i < n; i++)
+                {
+                    if (!open[i]) continue;
+                    float sum = prev[i]; int c = 1;
+                    for (int k = adj.start[i]; k < adj.start[i + 1]; k++) { sum += prev[adj.nb[k]]; c++; }
+                    e[i] = sum / c;
+                }
+            }
+
+            var inp = new ElevationInputs
+            {
+                baseKm = e, vertexProfileKm = new float[n],
+                fab0 = new float4[n], fab1 = new float4[n], ocean = oceanF, rateScale = rateScale,
+            };
+
+            // ---- grain tensor and relief per vertex
+            for (int i = 0; i < n; i++)
+            {
+                float3 g = d.fabricDirection[i]; float st = d.fabricStrength[i];
+                inp.fab0[i] = new float4(st * g.x * g.x, st * g.y * g.y, st * g.z * g.z, d.reliefAmplitudeKm[i]);
+                inp.fab1[i] = new float4(st * g.x * g.y, st * g.x * g.z, st * g.y * g.z, 0f);
+            }
+
+            // ---- feature segments, with trenches oriented so that positive is the overriding plate's side
+            BuildSegments(d, pos, adj, geo, Rk, inp);
+            BuildTriangleLists(s, Rk, inp);
+
+            // profiles at the vertices (any incident triangle has the vertex's candidates)
+            var tri = s.triangles; var anyTri = new int[n];
+            for (int t = tri.Length / 3 - 1; t >= 0; t--) { anyTri[tri[t * 3]] = t; anyTri[tri[t * 3 + 1]] = t; anyTri[tri[t * 3 + 2]] = t; }
+            for (int i = 0; i < n; i++) inp.vertexProfileKm[i] = ElevationV2.ProfilesKm(pos[i], inp, anyTri[i], 0f, Rk, out _, out _);
+            return inp;
+        }
+
+        static void BuildSegments(TerrainDescriptors d, float3[] pos, MeshAdjacency adj, GeologySampler geo, float Rk, ElevationInputs inp)
+        {
+            var F = d.features;
+            // trench orientation (+ = overriding side, left of p0 → p1): from the trench's own volcanic arc, which
+            // PlateFeatures emits right after it, point for point, offset into the overriding plate. A plate-membership
+            // vote was used before; its side test had the opposite sign to SegmentAngle's, which put every outer rise
+            // on the arc side.
+            var orient = new float[F.Count];
+            for (int fi = 0; fi < F.Count; fi++)
+            {
+                orient[fi] = 1f;
+                if (F[fi].type != FeatureType.Trench || fi + 1 >= F.Count) continue;
+                var tr = F[fi]; var arc = F[fi + 1];
+                if (arc.type != FeatureType.VolcanicArc || arc.points.Count != tr.points.Count) continue;
+                double sum = 0.0;
+                for (int k = 0; k + 1 < tr.points.Count; k++)
+                    sum += math.dot(arc.points[k], math.cross(tr.points[k], tr.points[k + 1]));
+                orient[fi] = sum >= 0.0 ? 1f : -1f;
+            }
+            var a = new System.Collections.Generic.List<float4>(); var b = new System.Collections.Generic.List<float4>();
+            for (int fi = 0; fi < F.Count; fi++)
+            {
+                var f = F[fi];
+                int cls = ElevationV2.ClassOf(f.type);
+                if (cls == 0) continue;
+                float sign = cls == ElevationV2.TrenchClass ? orient[fi] : 1f;
+                float rs = cls == ElevationV2.RidgeClass ? inp.rateScale : 1f;
+                // trenches and arcs taper toward their ends: the segment carries the taper at both ends in place of
+                // the rate, which these classes don't use (ElevationV2.EncodeTaper)
+                bool tapered = cls == ElevationV2.TrenchClass || cls == ElevationV2.ArcClass;
+                double total = 0.0;
+                if (tapered) for (int k = 0; k + 1 < f.points.Count; k++) total += math.distance(f.points[k], f.points[k + 1]) * Rk;
+                double along = 0.0;
+                for (int k = 0; k + 1 < f.points.Count; k++)
+                {
+                    float3 p0 = math.normalize((float3)f.points[k]), p1 = math.normalize((float3)f.points[k + 1]);
+                    double len = math.distance(f.points[k], f.points[k + 1]) * Rk;
+                    if (math.lengthsq(p1 - p0) < 1e-14f) { along += len; continue; }
+                    a.Add(new float4(p0, sign * cls));
+                    float w = tapered
+                        ? ElevationV2.EncodeTaper(ElevationV2.Taper((float)along, (float)total), ElevationV2.Taper((float)(along + len), (float)total))
+                        : rs * 0.5f * (f.rate[k] + f.rate[k + 1]);
+                    b.Add(new float4(p1, w));
+                    along += len;
+                }
+            }
+            inp.segA = a.ToArray(); inp.segB = b.ToArray();
+        }
+
+        /// <summary>Per triangle, the segments within <see cref="ElevationV2.ReachKm"/> of any point of it (centroid
+        /// distance ≤ circumradius + reach), via a latitude-longitude grid of segment caps.</summary>
+        static void BuildTriangleLists(GeologicalSnapshot s, float Rk, ElevationInputs inp)
+        {
+            const int NLat = 90, NLon = 180;
+            float cell = math.PI / NLat;
+            var grid = new System.Collections.Generic.List<int>[NLat * NLon];
+            int S = inp.segA.Length;
+            void Cells(float3 c, float rad, System.Action<int> visit)
+            {
+                float lat = math.asin(math.clamp(c.y, -1f, 1f)), lon = math.atan2(c.z, c.x);
+                int y0 = math.max(0, (int)math.floor((lat - rad + math.PI / 2) / cell)), y1 = math.min(NLat - 1, (int)math.floor((lat + rad + math.PI / 2) / cell));
+                for (int y = y0; y <= y1; y++)
+                {
+                    float la = math.max(math.abs(-math.PI / 2 + y * cell), math.abs(-math.PI / 2 + (y + 1) * cell));
+                    float cosL = math.cos(math.min(la, math.PI / 2 - 1e-4f));
+                    float dl = rad / math.max(cosL, 1e-4f);
+                    if (dl >= math.PI || la > math.PI / 2 - 0.02f) { for (int x = 0; x < NLon; x++) visit(y * NLon + x); continue; }
+                    int x0 = (int)math.floor((lon - dl + math.PI) / cell), x1 = (int)math.floor((lon + dl + math.PI) / cell);
+                    for (int x = x0; x <= x1; x++) visit(y * NLon + ((x % NLon) + NLon) % NLon);
+                }
+            }
+            for (int k = 0; k < S; k++)
+            {
+                float3 p0 = inp.segA[k].xyz, p1 = inp.segB[k].xyz;
+                float3 mid = math.normalize(p0 + p1);
+                float half = 2f * math.asin(math.min(0.5f * math.length(p1 - p0), 1f)) * 0.5f;
+                int kk = k;
+                Cells(mid, half + 1e-3f, c => (grid[c] ??= new System.Collections.Generic.List<int>()).Add(kk));
+            }
+            var P = s.position; var T = s.triangles; int nt = T.Length / 3;
+            float reach = ElevationV2.ReachKm / Rk;
+            var start = new int[nt + 1]; var list = new System.Collections.Generic.List<int>();
+            var stamp = new int[S]; for (int k = 0; k < S; k++) stamp[k] = -1;
+            for (int t = 0; t < nt; t++)
+            {
+                start[t] = list.Count;
+                float3 a = P[T[t * 3]], b = P[T[t * 3 + 1]], c = P[T[t * 3 + 2]];
+                float3 cen = math.normalize(a + b + c);
+                float circ = math.max(math.max(Ang(cen, a), Ang(cen, b)), Ang(cen, c));
+                float lim = circ + reach;
+                int tt = t;
+                Cells(cen, lim, cellIdx =>
+                {
+                    var g = grid[cellIdx];
+                    if (g == null) return;
+                    foreach (int k in g)
+                    {
+                        if (stamp[k] == tt) continue;
+                        stamp[k] = tt;
+                        if (ElevationV2.SegmentAngle(cen, inp.segA[k].xyz, inp.segB[k].xyz, out _) <= lim) list.Add(k);
+                    }
+                });
+                // deterministic order within a triangle (the visit order above is already fixed; sort for clarity)
+                list.Sort(start[t], list.Count - start[t], null);
+            }
+            start[nt] = list.Count;
+            inp.triStart = start; inp.triSeg = list.ToArray();
+        }
+
+        static float Ang(float3 a, float3 b) => 2f * math.asin(math.min(0.5f * math.length(a - b), 1f));
+    }
+}

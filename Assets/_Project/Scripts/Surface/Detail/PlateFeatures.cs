@@ -37,7 +37,8 @@ namespace PlanetGen.Surface.Detail
     ///   along great circles through E (perpendicular to spreading), transforms along small circles about E (parallel
     ///   to it). A segment may depart at most <see cref="RidgeOffsetKm"/> from the boundary, and is at least
     ///   <see cref="MinRidgeSegmentKm"/> long, before a transform offsets it; fracture zones continue each transform
-    ///   off-axis for up to <see cref="FractureZoneKm"/> on both sides, over oceanic crust.
+    ///   off-axis for up to <see cref="FractureZoneKm"/> on both sides, over oceanic crust of the same two plates
+    ///   (a fracture zone records the pair's past motion, so it stops at continents and at other plates).
     /// - Divergent, continental: rift (the boundary itself). Transform: oceanic transform or continental strike-slip.
     /// - Convergent: one side oceanic → trench at the boundary, the oceanic side subducts (both oceanic: the older);
     ///   volcanic arc <see cref="ArcDistanceKm"/> into the overriding plate. Both continental → collision crest.
@@ -47,7 +48,7 @@ namespace PlanetGen.Surface.Detail
     {
         public const float RidgeOffsetKm = 60f;
         public const float MinRidgeSegmentKm = 150f;
-        public const float FractureZoneKm = 800f;
+        public const float FractureZoneKm = 3000f;
         public const float SideProbeKm = 150f;
         public const float ArcDistanceKm = 200f;
         public const int MinRunPoints = 3;
@@ -64,6 +65,14 @@ namespace PlanetGen.Surface.Detail
                 var g = geo.Sample((float3)p);
                 age = g.crustAgeMyr;
                 return g.crustThicknessKm < contThick;
+            }
+
+            int PlateAt(double3 p)
+            {
+                if (!geo.Locate((float3)p, out int t, out float3 w)) return -1;
+                var T = s.triangles;
+                int v = w.x >= w.y && w.x >= w.z ? T[t * 3] : w.y >= w.z ? T[t * 3 + 1] : T[t * 3 + 2];
+                return seg.plate[v];
             }
 
             foreach (var c in chains)
@@ -85,6 +94,7 @@ namespace PlanetGen.Surface.Detail
                     k0 = k1 + 1;
                 }
             }
+            TrimToProvinces(features);
             return features;
 
             void EmitRun(BoundaryChain c, List<BoundaryPoint> run, BoundaryKind kind)
@@ -177,10 +187,46 @@ namespace PlanetGen.Surface.Detail
                 {
                     var p = At(th, la0 + dir * dLa * q);
                     if (q > 0 && !Oceanic(p, out _)) break;
+                    if (q > 1) { int pl = PlateAt(p); if (pl != c.plateA && pl != c.plateB) break; }
                     fz.points.Add(p); fz.rate.Add(Rate(p));
                 }
                 if (fz.points.Count >= 2) features.Add(fz);
             }
+        }
+
+        /// <summary>Ridge provinces: each fracture zone is cut where it leaves the province of its own ridge, the sea floor
+        /// nearer to a ridge of its plate pair than to any other ridge. Without this, fracture zones of different plate
+        /// pairs run on across each other's sea floor and draw a grid; on Earth a stretch of sea floor carries the
+        /// fracture zones of the one ridge that made it.</summary>
+        static void TrimToProvinces(List<TerrainFeature> features)
+        {
+            var rp = new List<double3>(); var rpair = new List<long>();
+            foreach (var f in features)
+                if (f.type == FeatureType.RidgeSegment)
+                    foreach (var q in f.points) { rp.Add(q); rpair.Add(Pair(f.plateA, f.plateB)); }
+            if (rp.Count == 0) return;
+            foreach (var f in features)
+            {
+                if (f.type != FeatureType.FractureZone) continue;
+                long own = Pair(f.plateA, f.plateB);
+                for (int q = 2; q < f.points.Count; q++)
+                {
+                    double best = -2.0; long pair = own;
+                    for (int r = 0; r < rp.Count; r++)
+                    {
+                        double c = math.dot(f.points[q], rp[r]);
+                        if (c > best) { best = c; pair = rpair[r]; }
+                    }
+                    if (pair != own)
+                    {
+                        f.points.RemoveRange(q, f.points.Count - q); f.rate.RemoveRange(q, f.rate.Count - q);
+                        break;
+                    }
+                }
+            }
+            features.RemoveAll(f => f.type == FeatureType.FractureZone && f.points.Count < 2);
+
+            static long Pair(int a, int b) => a < b ? ((long)a << 32) | (uint)b : ((long)b << 32) | (uint)a;
         }
 
         static TerrainFeature Line(FeatureType t, BoundaryChain c, List<BoundaryPoint> run, System.Func<BoundaryPoint, float> rate)

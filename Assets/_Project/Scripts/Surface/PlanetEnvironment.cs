@@ -131,6 +131,10 @@ namespace PlanetGen.Surface
         [Tooltip("View only: vertical exaggeration of the relief used for lighting (the mesh stays a sphere). Relief of a " +
                  "few km is invisible at planetary scale without it. 0 = smooth sphere.")]
         [Range(0f, 100f)] public float reliefExaggeration = 25f;
+        [Tooltip("View only: vertical exaggeration of the relief finer than the mesh (detail noise, feature profiles such " +
+                 "as trenches and ridge axes) used for lighting. Lower than the broad relief's, so narrow features don't " +
+                 "read as gouges at planetary scale. Version 1 terrain (and a running simulation) uses the broad exaggeration for both.")]
+        [Range(0f, 100f)] public float detailExaggeration = 6f;
         [Tooltip("View only: strength of the sun's reflection (glint) on open water. 1 = physical (2% Fresnel, calm sea).")]
         [Range(0f, 5f)] public float waterGlint = 1f;
 
@@ -496,6 +500,9 @@ namespace PlanetGen.Surface
                             SkyReflId = Shader.PropertyToID("_SkyRefl"), SeaIceId = Shader.PropertyToID("_SeaIce"),
                             AbsorbId = Shader.PropertyToID("_Absorb"), DetailFreqId = Shader.PropertyToID("_DetailFreq"),
                             DetailOctavesId = Shader.PropertyToID("_DetailOctaves"),
+                            ElevVersionId = Shader.PropertyToID("_ElevVersion"), EvRadiusId = Shader.PropertyToID("_EvRadiusKm"),
+                            EvSegAId = Shader.PropertyToID("_EvSegA"), EvSegBId = Shader.PropertyToID("_EvSegB"),
+                            EvTriStartId = Shader.PropertyToID("_EvTriStart"), EvTriSegId = Shader.PropertyToID("_EvTriSeg"),
                             DetailReliefId = Shader.PropertyToID("_DetailRelief"),
                             DetailAlbedoId = Shader.PropertyToID("_DetailAlbedo"), BumpScaleId = Shader.PropertyToID("_BumpScale"),
                             CrackFreqId = Shader.PropertyToID("_CrackFreq"), MagmaDetailId = Shader.PropertyToID("_MagmaDetail"),
@@ -582,6 +589,7 @@ namespace PlanetGen.Surface
             long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
             EnsureView(view.vCap, view.tCap);
             int n = view.vCap;
+            var v2 = ElevationInputsFor(n);   // version 2 elevation function on a final planet, else null
 
             var vj = new SurfaceViewVertexJob
             {
@@ -609,10 +617,19 @@ namespace PlanetGen.Surface
             var St = ClimateAt(view.timeMyr, out var histNow, out var histNowB);
             var climate = SimpleClimate.StateAt(St, histNow.y);
             // oceans: elevation → sea level (single-threaded bisection, deterministic)
-            var ej = new SurfaceElevationJob
+            JobHandle ej = default;
+            if (v2 != null)
             {
-                P = view.P, alive = view.alive, thickness = view.thickness, age = view.age, elev = _elev
-            }.Schedule(n, 512);
+                // version 2: the sea level holds the water above base + features (per vertex); normals and the shader's
+                // base use the base alone (the shader adds the features per pixel)
+                if (!_baseElev.IsCreated || _baseElev.Length != n) { if (_baseElev.IsCreated) _baseElev.Dispose(); _baseElev = new NativeArray<float>(n, Allocator.Persistent); }
+                for (int i = 0; i < n; i++) { _elev[i] = v2.baseKm[i] + v2.vertexProfileKm[i]; _baseElev[i] = v2.baseKm[i]; }
+            }
+            else
+                ej = new SurfaceElevationJob
+                {
+                    P = view.P, alive = view.alive, thickness = view.thickness, age = view.age, elev = _elev
+                }.Schedule(n, 512);
             var sj = new SeaLevelJob
             {
                 radiusKm = view.physicalRadiusKm, liquidKm3 = S.waterKm3 * climate.liquidFrac, inventoryKm3 = S.waterKm3,
@@ -622,7 +639,7 @@ namespace PlanetGen.Surface
             var nj = new SurfaceNormalsJob
             {
                 exaggeration = reliefExaggeration, radiusKm = view.physicalRadiusKm, waterFlat = showWater ? 1 : 0,
-                alive = view.alive, triAlive = view.triAlive, V = view.V, pos = view.pos, elev = _elev, sea = _sea,
+                alive = view.alive, triAlive = view.triAlive, V = view.V, pos = view.pos, elev = v2 != null ? _baseElev : _elev, sea = _sea,
                 acc = _normalAcc, normals = _normals
             }.Schedule(JobHandle.CombineDependencies(vj, sj));
             var tj = new SurfaceThermalJob
@@ -654,6 +671,8 @@ namespace PlanetGen.Surface
             }.Schedule(n + 1, 512, ej);
             // completed inside the handler: the tectonic buffers are only guaranteed stable until it returns
             JobHandle.CombineDependencies(JobHandle.CombineDependencies(nj, ij, oj), dj).Complete();
+            if (v2 != null) for (int i = 0; i < n; i++) { var dd = _detail[i]; dd.w = v2.baseKm[i]; _detail[i] = dd; }
+            _matV2 = v2 != null;
             _redrawTimeMyr = view.timeMyr; _redrawVCap = view.vCap; RedrawCount++;
             _matFrozen = climate.frozen;
             _matDeep = SurfaceWater.DeepColour(S.atmA.w, S.atmB.y, S.crustB.z);
@@ -681,6 +700,7 @@ namespace PlanetGen.Surface
             _mesh.SetColors(_colors, 0, _colors.Length, f);
             _mesh.SetUVs(1, _emission, 0, _emission.Length, f);
             _mesh.SetUVs(2, _detail, 0, _detail.Length, f);
+            if (v2 != null) SetElevationStreams(v2, n, f);
             _mesh.SetIndices(_tris, MeshTopology.Triangles, 0, false);
             _mesh.bounds = new Bounds(Vector3.zero, Vector3.one * (view.previewRadius * 2.2f));
             planet.hidePreviewRenderer = true;
@@ -726,6 +746,78 @@ namespace PlanetGen.Surface
             _renderer.sharedMaterial = GetMaterial();
         }
 
+        // ---------------------------------------------------------------- elevation function version 2 (final planets)
+        NativeArray<float> _baseElev;
+        [System.NonSerialized] Detail.ElevationInputs _v2Inputs;
+        [System.NonSerialized] int _v2Built = -1;
+        [System.NonSerialized] bool _matV2;
+
+        /// <summary>The version 2 elevation inputs of the final planet shown (built from its geology and detail.bin,
+        /// cached), or null when the planet is not final, its terrain is version 1, or it has no descriptors.</summary>
+        public Detail.ElevationInputs ElevationInputs => ElevationInputsFor(-1);
+
+        Detail.ElevationInputs ElevationInputsFor(int vertexCount)
+        {
+            var d = FinalDetail;
+            if (d == null || Terrain.version < 2) return null;
+            if (_v2Inputs == null || _v2Built != FinalDetailChanged)
+            {
+                _v2Inputs = Detail.ElevationInputs.Build(_planet.FinalSnapshot, d);
+                _v2Built = FinalDetailChanged;
+            }
+            return vertexCount < 0 || _v2Inputs.VertexCount == vertexCount ? _v2Inputs : null;
+        }
+
+        void SetElevationStreams(Detail.ElevationInputs v2, int n, UnityEngine.Rendering.MeshUpdateFlags f)
+        {
+            using (var a = new NativeArray<float4>(n + 1, Allocator.Temp))
+            {
+                void Put(int channel, float4[] src)
+                {
+                    var t = a;
+                    for (int i = 0; i < n; i++) t[i] = src[i];
+                    t[n] = float4.zero;
+                    _mesh.SetUVs(channel, t, 0, n + 1, f);
+                }
+                Put(3, v2.fab0); Put(4, v2.fab1); Put(5, v2.ocean);
+            }
+            // feature segments and per-triangle candidate lists (the shader indexes them by SV_PrimitiveID)
+            if (_evInputs != v2)
+            {
+                ReleaseFeatureBuffers();
+                _evSegA = Buffer(v2.segA, 16); _evSegB = Buffer(v2.segB, 16);
+                _evTriStart = Buffer(v2.triStart, 4); _evTriSeg = Buffer(v2.triSeg, 4);
+                _evInputs = v2;
+            }
+        }
+
+        ComputeBuffer _evSegA, _evSegB, _evTriStart, _evTriSeg, _evDummy4, _evDummy16;
+        [System.NonSerialized] Detail.ElevationInputs _evInputs;
+
+        static ComputeBuffer Buffer<T>(T[] data, int stride) where T : struct
+        {
+            var b = new ComputeBuffer(math.max(data.Length, 1), stride);
+            if (data.Length > 0) b.SetData(data);
+            return b;
+        }
+
+        void ReleaseFeatureBuffers()
+        {
+            _evSegA?.Release(); _evSegB?.Release(); _evTriStart?.Release(); _evTriSeg?.Release();
+            _evSegA = _evSegB = _evTriStart = _evTriSeg = null; _evInputs = null;
+        }
+
+        void BindFeatureBuffers(Material mat)
+        {
+            // version 1 binds 1-element placeholders: the shader declares the buffers either way
+            _evDummy4 ??= new ComputeBuffer(2, 4); _evDummy16 ??= new ComputeBuffer(1, 16);
+            bool on = _matV2 && _evSegA != null;
+            mat.SetBuffer(EvSegAId, on ? _evSegA : _evDummy16);
+            mat.SetBuffer(EvSegBId, on ? _evSegB : _evDummy16);
+            mat.SetBuffer(EvTriStartId, on ? _evTriStart : _evDummy4);
+            mat.SetBuffer(EvTriSegId, on ? _evTriSeg : _evDummy4);
+        }
+
         void DestroyView()
         {
             SafeDestroy(_go); _go = null; _renderer = null;
@@ -745,6 +837,9 @@ namespace PlanetGen.Surface
             if (_sorted.IsCreated) _sorted.Dispose(); if (_normalAcc.IsCreated) _normalAcc.Dispose();
             if (_secondary.IsCreated) _secondary.Dispose();
             if (_detail.IsCreated) _detail.Dispose();
+            if (_baseElev.IsCreated) _baseElev.Dispose();
+            ReleaseFeatureBuffers();
+            _evDummy4?.Release(); _evDummy16?.Release(); _evDummy4 = _evDummy16 = null;
         }
 
         Material GetMaterial()
@@ -781,9 +876,12 @@ namespace PlanetGen.Surface
             mat.SetFloat(DetailFreqId, (float)ElevationFunction.Frequency(_matPhysRadiusKm, terrain.detailWavelengthKm));
             mat.SetFloat(DetailOctavesId, detailOctaves);
             mat.SetFloat(DetailReliefId, terrain.detailReliefKm);
+            mat.SetFloat(ElevVersionId, _matV2 ? 2f : 1f);
+            mat.SetFloat(EvRadiusId, _matPhysRadiusKm);
+            BindFeatureBuffers(mat);
             mat.SetFloat(DetailAlbedoId, natural ? detailAlbedo : 0f);
             // km of elevation → world units of the exaggerated relief (same scaling as SurfaceNormalsJob)
-            mat.SetFloat(BumpScaleId, _matPreviewRadius * reliefExaggeration / Mathf.Max(_matPhysRadiusKm, 1e-3f));
+            mat.SetFloat(BumpScaleId, _matPreviewRadius * (_matV2 ? detailExaggeration : reliefExaggeration) / Mathf.Max(_matPhysRadiusKm, 1e-3f));
             mat.SetFloat(CrackFreqId, _matPhysRadiusKm / Mathf.Max(magmaCrackCellKm, 1f));
             mat.SetFloat(MagmaDetailId, magmaDetail);
             mat.SetFloat(SeamId, natural && crackPersistence > 0f ? 1f : 0f);

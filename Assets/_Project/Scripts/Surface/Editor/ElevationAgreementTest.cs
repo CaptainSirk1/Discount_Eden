@@ -47,7 +47,8 @@ namespace PlanetGen.Surface.EditorTools
             var baseKm = new double[count];
             var rng = new System.Random(12345);
             if (planet != null && planet.IsFinalized)
-                fn = new ElevationFunction(new GeologySampler(planet.FinalSnapshot), terrain);
+                fn = new ElevationFunction(new GeologySampler(planet.FinalSnapshot), terrain,
+                                           terrain.version >= 2 ? env.ElevationInputs : null);
             for (int i = 0; i < count; i++)
             {
                 double3 d = math.normalize(new double3(Gauss(rng), Gauss(rng), Gauss(rng)));
@@ -105,8 +106,9 @@ namespace PlanetGen.Surface.EditorTools
                                   $"(bound {reliefM * math.pow(2.0, -viewOctaves):G3} m). Finer octaves only add detail.");
                 }
 
-                // land/water agreement at the view's octaves, on the final planet
-                if (fn != null && env != null && !float.IsNaN(env.SeaLevelKm))
+                if (fn != null && fn.Inputs != null) sb.Append(RunV2(cs, fn, env, count, viewOctaves, freq, terrain));
+                // land/water agreement at the view's octaves, on the final planet (version 1)
+                else if (fn != null && env != null && !float.IsNaN(env.SeaLevelKm))
                 {
                     cs.SetInt("_Octaves", viewOctaves);
                     cs.Dispatch(kernel, (count + 63) / 64, 1, 1);
@@ -136,6 +138,79 @@ namespace PlanetGen.Surface.EditorTools
                 else sb.AppendLine("No final planet shown: land/water agreement and timing skipped (Proceed or Load a planet first).");
             }
             finally { pts.Release(); outB.Release(); }
+            return sb.ToString();
+        }
+
+        /// <summary>Version 2: the shader's height above the base (feature profiles + grain detail) on the GPU vs the CPU
+        /// function, the land/water agreement, LOD consistency and the CPU cost.</summary>
+        static string RunV2(ComputeShader cs, ElevationFunction fn, PlanetEnvironment env, int count, int viewOctaves,
+                            float freq, TerrainSettings terrain)
+        {
+            var sb = new StringBuilder($"Version 2 (feature profiles, ocean province, grain detail), {count} points on the final planet:\n");
+            int kernel = cs.FindKernel("EvalV2");
+            var I = fn.Inputs;
+            var dir = new float3[count]; var tri = new uint[count]; var g0 = new float4[count]; var g1 = new float4[count];
+            var oc = new float4[count];
+            var baseKm = new double[count];
+            var rng = new System.Random(54321);
+            for (int i = 0; i < count; i++)
+            {
+                double3 d = math.normalize(new double3(Gauss(rng), Gauss(rng), Gauss(rng)));
+                fn.Locate(d, out int t, out double3 w);
+                fn.Interpolate(t, w, out g0[i], out g1[i], out oc[i]);
+                dir[i] = (float3)d; tri[i] = (uint)t; baseKm[i] = fn.BaseKm(t, w);
+            }
+            var bufs = new[]
+            {
+                new ComputeBuffer(count, 12), new ComputeBuffer(count, 4), new ComputeBuffer(count, 4),
+                new ComputeBuffer(count, 16), new ComputeBuffer(count, 16),
+                new ComputeBuffer(I.segA.Length, 16), new ComputeBuffer(I.segB.Length, 16),
+                new ComputeBuffer(I.triStart.Length, 4), new ComputeBuffer(math.max(I.triSeg.Length, 1), 4),
+                new ComputeBuffer(count, 16),
+            };
+            try
+            {
+                bufs[0].SetData(dir); bufs[2].SetData(tri); bufs[3].SetData(g0); bufs[4].SetData(g1);
+                bufs[5].SetData(I.segA); bufs[6].SetData(I.segB); bufs[7].SetData(I.triStart);
+                if (I.triSeg.Length > 0) bufs[8].SetData(I.triSeg);
+                bufs[9].SetData(oc); cs.SetBuffer(kernel, "_Oc", bufs[9]);
+                cs.SetBuffer(kernel, "_Points", bufs[0]); cs.SetBuffer(kernel, "_Out", bufs[1]); cs.SetBuffer(kernel, "_Tri", bufs[2]);
+                cs.SetBuffer(kernel, "_G0", bufs[3]); cs.SetBuffer(kernel, "_G1", bufs[4]);
+                cs.SetBuffer(kernel, "_EvSegA", bufs[5]); cs.SetBuffer(kernel, "_EvSegB", bufs[6]);
+                cs.SetBuffer(kernel, "_EvTriStart", bufs[7]); cs.SetBuffer(kernel, "_EvTriSeg", bufs[8]);
+                cs.SetFloat("_Freq", freq); cs.SetFloat("_Relief", terrain.detailReliefKm);
+                cs.SetFloat("_RadiusKm", (float)fn.RadiusKm); cs.SetInt("_Count", count);
+                var gpu = new float[count];
+                double sea = env.SeaLevelKm;
+                sb.AppendLine("octaves | GPU vs CPU: max / rms (m) | land/water differences");
+                foreach (int oct in new[] { viewOctaves, 12, 16 })
+                {
+                    cs.SetInt("_Octaves", oct);
+                    cs.Dispatch(kernel, (count + 63) / 64, 1, 1);
+                    bufs[1].GetData(gpu);
+                    double maxG = 0, sumG = 0; int flips = 0;
+                    for (int i = 0; i < count; i++)
+                    {
+                        double cpu = fn.ElevationKm((double3)dir[i], oct);
+                        double g = baseKm[i] + gpu[i];
+                        double dG = math.abs(g - cpu) * 1000.0;
+                        maxG = math.max(maxG, dG); sumG += dG * dG;
+                        if (!float.IsNaN(env.SeaLevelKm) && (cpu < sea) != (g < sea)) flips++;
+                    }
+                    sb.AppendLine($"{oct,7} | {maxG:G3} / {math.sqrt(sumG / count):G3} | {flips}");
+                }
+                double maxL = 0; int n = math.min(count, 20000);
+                var sw = Stopwatch.StartNew();
+                for (int i = 0; i < n; i++)
+                {
+                    double a = fn.ElevationKm((double3)dir[i], viewOctaves), b = fn.ElevationKm((double3)dir[i], ElevationFunction.MaxOctaves);
+                    maxL = math.max(maxL, math.abs(a - b) * 1000.0);
+                }
+                sw.Stop();
+                sb.AppendLine($"View ({viewOctaves} octaves) vs ground ({ElevationFunction.MaxOctaves}): max {maxL:G3} m. " +
+                              $"CPU cost: {sw.Elapsed.TotalMilliseconds * 1000.0 / (2 * n):0.0} µs per evaluation (mean of both).");
+            }
+            finally { foreach (var b in bufs) b.Release(); }
             return sb.ToString();
         }
 

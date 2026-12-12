@@ -306,6 +306,10 @@ namespace PlanetGen.Surface.Detail
         readonly List<float> _rate = new List<float>();
 
         public float Rate(int v) => point[v] >= 0 ? _rate[point[v]] : 0f;
+        /// <summary>The nearest feature point to vertex v (unit sphere); only where point[v] ≥ 0.</summary>
+        public double3 NearestPoint(int v) => _pts[point[v]];
+        /// <summary>The feature's unit direction at that point (along the polyline, in point order).</summary>
+        public double3 NearestTangent(int v) => _tan[point[v]];
 
         /// <summary>The feature's direction at its point nearest to vertex v, projected into v's tangent plane.</summary>
         public float3 Tangent(int v, float3 n)

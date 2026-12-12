@@ -297,19 +297,196 @@ zones olive, trenches black, arcs pink, collision crests red, rifts green, strik
 - Ocean crust age is still noisy at vertex scale, and so is the ocean-floor elevation drawn from it (pre-existing).
   2c could take ocean-floor depth from distance to the ridge instead.
 
-### 4.3 Existing geological fields
+### 4.2.3 Implementation, step 2c: elevation function version 2 (Experimental, 2026-12-11)
+
+The terrain descriptors and features now shape the shared elevation function (§3). Files:
+`Scripts/Surface/ElevationFunction.cs` (`ElevationFunction`, now version 2, and `ElevationV2`, the CPU definition),
+`Scripts/Surface/Detail/ElevationInputs.cs` (per-vertex and per-triangle inputs), `Shaders/Surface/ElevationV2.hlsl`
+(the GPU twin), used by `SurfaceNatural.shader` and `ElevationAgreement.compute`.
+
+    elevation = base' + profiles + detail'
+
+- **base':** the version 1 base (isostatic elevation, interpolated), with open-ocean vertices (themselves and all their
+  neighbours oceanic) averaged over three one-ring passes. This removes the ocean floor's vertex-to-vertex speckle
+  without moving coastlines.
+- **profiles:** a cross-section per feature class, as a function of the great-circle distance d (km) to the nearest
+  segment of that class:
+
+  | Class | Profile (km) |
+  |---|---|
+  | Ridge | slow (≤ 20 mm/yr): axial valley −0.6·G(d/12) with rift mountains +0.2·G((d−25)/10); fast (≥ 80): axial high +0.25·G(d/35); blended by the nearest ridge's rate (the broad swell comes from the ocean province, §4.2.4) |
+  | Transform, strike-slip | −0.3·G(d/8) |
+  | Fracture zone | −0.12·G(d/6) |
+  | Trench | −3·G(d/35), outer rise +0.3·G((d+120)/45) on the subducting side (d signed, + = overriding side); tapered, see below |
+  | Volcanic arc | platform +0.4·G(d/70); tapered; wanders sideways by up to 40 km and varies ±30% in size, both as value noise over ~700 km (`ArcWobbleKm`, `ArcSizeVariation`), so it isn't perfectly parallel to its trench. The individual volcanoes are left to finer LODs (user decision, 2026-12-11: a continuous 1 km ridge, +1.0·G(d/35), read as an artificial line beside every trench) |
+  | Collision crest | +1.0·G(d/70) |
+  | Rift | −1.0·G(d/20) with shoulders +0.4·G((d−40)/15) |
+
+  G(x) = e^(−x²). All amplitudes and widths are first guesses (§9 question 7). They were softened on 2026-12-11
+  after the user found the first set too extreme for planetary scale.
+
+  **Taper (trenches and arcs, 2026-12-11, at the user's request):** real trenches are deepest and widest in the
+  middle and shallow out toward their ends. Depth scales from 0.15 at a tip to 1, and widths (and the outer rise's
+  offset) from 0.4 to 1, as sin(π/2·u), u = distance from the nearer end / min(1500 km, half the feature's length)
+  (`ElevationV2.Taper`, `TaperKm`, `TipDepth`, `TipWidth`). Each trench or arc segment carries the taper at both of
+  its ends in place of the spreading rate, which these classes don't use: q0·2048 + q1 with q = taper × 1000, an
+  integer below 2²¹ and so exact in a float on CPU and GPU (`EncodeTaper` / `DecodeTaper`). A point takes the taper
+  interpolated along its nearest segment. On the test planet the 30 trenches are 800 km (25th percentile) to 6,700 km
+  long, median 1,600 km, so most never reach full size. Where one trench is split into several features (at plate
+  junctions) each piece tapers, so a long subduction zone can pinch at the junction.
+- **ocean province:** see §4.2.4; it replaces the simulation's crust age in the ocean-floor depth (abyssal hills are left to finer
+  LODs).
+- **detail':** continental relief amplitude (weighted by 1 − ocean fraction) (`reliefAmplitudeKm`, interpolated) × noise, × detailReliefKm / 0.6 (so the saved
+  terrain setting still scales it; 0.6 = as computed). The noise blends an isotropic fbm with six fbm layers stretched 4×
+  along the axes of an icosahedron, weighted by how well each axis matches the local grain (the interpolated tensor
+  s·g·gᵀ, which unlike a direction can be interpolated without cancelling). A spatially varying stretch was avoided:
+  it distorts more at every finer octave. The noise is evaluated in the planet frame (unit direction × radius /
+  wavelength), not the material frame: a final planet doesn't move.
+
+**How the features reach every pixel.** Each triangle lists the feature segments within 250 km of any point of it
+(`ElevationInputs.triStart` / `triSeg`, ~8 per triangle on the test planet, at most 82). The shader finds its
+triangle with `SV_PrimitiveID` and the CPU with the sampler's locate, and both compute exact distances to those
+segments, so features are sharp at any resolution and every LOD sees the same profile. Interpolating per-vertex signed
+distances was tried first and rejected: it drew false features wherever the nearest feature changed inside a triangle
+(ridge staircase ends, the fracture-zone comb).
+
+**Precision.** GPU `asin` is only good to ~1e-4 rad (~0.5 km), which gave 100 m errors on trench walls. Both sides
+now use its series below 0.2 rad. The shader widens profiles narrower than ~2 pixels with their area kept (CPU: no
+widening), so they fade instead of aliasing at orbital distance.
+
+**Per vertex, for the sea level and lighting:** the sea level is computed from base' + profiles at the vertices;
+the vertex normals use base' alone (the shader's bump adds the profiles and detail per pixel).
+
+**Versions.** `ElevationFunction.Version` = 2, saved in terrain.json by Proceed. A world saved with version 1 keeps
+version 1 (the user's existing saves); version 2 needs detail.bin. The inputs are rebuilt on load from the geology
+and detail.bin (deterministic; not saved).
+
+**Verified** (2026-12-11; the user's save "Planet 52341 at 1699 Myr", 22,702 vertices, shown in memory with version 2
+terrain; the save itself was only read):
+- Compiles; the shader compiles with no messages; no console errors.
+- **GPU vs CPU** (agreement test, 20,000 random points; height above the base): max 0.77 m, rms 2.4 cm, at 7, 12 and
+  16 octaves; **0 land/water differences**. Version 1 unchanged (max 0.7 mm).
+- **View vs ground:** 7 octaves vs 28 differ by at most 5.5 m.
+- **Cost:** building the inputs takes 0.7 s on load (8,882 segments); redraw 34 ms; CPU `ElevationKm` ~86 µs per point
+  (version 1: 20 µs; managed, single thread). GPU frame cost not measured.
+- **Visual:** ridge staircases with transforms, fracture zones as small-circle arcs, trenches with outer rises, arcs;
+  no false features; no aliasing at orbital distance. Profiles at the vertices range −3.0 to +1.3 km; the sea level
+  moves from −1.579 to −1.557 km.
+
+**Known limitations:**
+- Ridge axial valleys end in rounded pits where they meet transforms (distance to a segment's endpoint).
+- Pinwheel-like spots at trench junctions.
+- **Fixed 2026-12-11:** the outer rise was on the overriding (arc) side of every trench. The trench orientation came
+  from a plate-membership vote whose side test had the opposite sign to the profile's. Each trench now takes its
+  orientation from its own volcanic arc, which PlateFeatures emits right after it, point for point, offset into the
+  overriding plate. Checked at the midpoint of all 30 trenches on the test planet: the outer rise is on the
+  subducting side in every case.
+- The polygonal, contour-like banding on land and sea floor (visible in both versions) predates this step; it comes
+  from per-vertex shading, not the elevation function.
+- Profiles don't yet depend on the crust's age (e.g. trench depth with the subducting plate's age) or on which side
+  of a collision is thicker.
+
+
+### 4.2.4 Ocean provinces (Experimental, 2026-12-11)
+
+The user's proposal (2026-12-11): treat the ocean floor as provinces either side of each ridge, each with its own
+direction, filled with ridge-parallel noise that fades away from the axis. The user decided that the ocean-floor
+depth comes from the distance to the ridge, replacing the simulation's crust age, which is noisy at vertex scale.
+Google Maps with the ocean hidden is the visual reference (an exposed sea floor must look right for dry planets).
+
+- **Age from ridge distance:** age = distance to the nearest ridge segment / half its spreading rate (at least
+  2.5 km/Myr), per vertex in `ElevationInputs.ocean` and exactly per pixel within 250 km of a ridge. The base uses it
+  in place of the crust age in `TMath.ElevationKm` (the age term only acts on oceanic crust, so continents are
+  unchanged and margins blend by crust fraction), which gives each ridge its swell: about −2.5 km at the axis, sinking
+  with √age to about −5.6 km at 150 Myr.
+- **Time calibration:** the simulation's plates spread several times slower than Earth's (median ~16 mm/yr full rate
+  on the test planet), which made the median ocean floor 366 Myr old and every swell a narrow band. The detail pass
+  scales spreading rates so the median ocean-floor age is 60 Myr (Earth's mean is ~60 Myr), at most 10×
+  (`ElevationV2.TargetMedianAgeMyr`, `MaxRateScale`; the factor is `ElevationInputs.rateScale`). Relative rates, and
+  so which ridges are fast or slow, are kept; the scaled rate also sets each ridge's character (slow and rough vs
+  fast and smooth). This is a look decision, not a simulation fix: the simulation's own rates stay in geology.bin.
+- **Abyssal hills: deferred to finer LODs** (user decision, 2026-12-11). A first version (ridge-parallel ridged
+  noise at 94 km and finer, 0.2–0.45 km, fading with age) was built and removed: at this scale the hills (~90 m rms)
+  couldn't be seen next to the profiles, and real abyssal hills (1–10 km wide, 50–300 m high) are only tall enough to
+  notice at finer LODs, where transforms and overlapping spreading centres also break them up. The data they need
+  stays available: the sea-floor age and scaled spreading rate (`ElevationInputs.ocean`), the ridge-parallel grain,
+  the ridge, transform and fracture-zone segments, and the AbyssalHills / AbyssalPlain styles. At this level the
+  ocean floor gets no noise (continental detail is weighted by 1 − ocean fraction).
+- **Fracture zones per province:** fracture zones now run up to 3000 km (was 800), along small circles of their plate
+  pair's rotation, and are cut where they leave their ridge's province: the sea floor nearer to a ridge of their own
+  plate pair than to any other ridge (`PlateFeatures.TrimToProvinces`). Without that cut, fracture zones of different
+  plate pairs crossed in a grid.
+
+**Verified** (2026-12-11; fresh planet, seed 52341, 4000 Myr, 23,496 vertices, saved as the test world
+"Province test (delete me)"):
+- Compiles; both shaders compile with no messages; no console errors.
+- **Agreement test** (20,000 points, after the trench taper and with the hills removed): GPU vs CPU max 0.42 m,
+  rms 1.3 cm at 7, 12 and 16 octaves; 0 land/water differences; version 1 unchanged (< 1 mm). View (7 octaves) vs
+  ground (28): max 3.7 m. CPU cost ~87 µs per point (managed, single thread).
+- **Depths:** rate scale 6.1; ocean-floor age median 60 Myr, 90th percentile 201 Myr; ocean depth median −4.2 km
+  (5th–95th percentile −5.9 to −1.2 km). Before the calibration the median was −5.3 km, with a quarter of the ocean
+  at the age cap.
+- **Fracture zones:** 4,443 segments after the province cut, from 7,095. Regional maps show one parallel family
+  per province, without the crossing grid.
+- **Visual:** broad ridge swells, ringed by contours, in the Exaggerated relief map.
+
+**Inspection map:** *Exaggerated relief* in the flat map overlay (`Surface/Editor/ReliefMapView.cs`) shows the
+elevation function itself, per pixel at the view's octave count: a depth ramp below sea level and a height ramp
+above, each over its own range, 500 m contours (2.5 km stronger), the coastline in black and a 40× hillshade. It
+builds in ~2 s at 512×256 on all cores. The Relief geography map shows where the coast falls; this one shows the
+terrain.
+
+**Known limitations:**
+- Isolated vertices of thicker crust in the ocean show as pyramids (straight-line interpolation over ~150 km
+  triangles), and contour-like polygonal banding remains (the same cause). A smooth interpolation of the base, with
+  per-vertex gradients, would fix both; it isn't built.
+- The calibration uses one factor for the whole planet; a planet with no ocean-floor ridges gets no calibration.
 
 The raw indices (orogeny, extension and so on) stay in `geology.bin` as the pass's inputs. Later systems should read
 the descriptors above instead. Whether they stay in the contract long-term is in §9.
 
 ## 5. Formation climate
 
-Proposed. A coarse annual-mean climate, computed once to shape terrain and drainage. It is not the gameplay climate.
-- **Temperature:** from the Surface system's equilibrium climate, latitude and elevation. The existing
-  `TryBuildGeography` stand-in is a starting point.
-- **Precipitation:** latitude bands from rotation and tilt (Hadley, Ferrel and polar cells), carried by the prevailing
-  winds, reduced with distance from the ocean, raised on windward slopes, with rain shadows behind mountains.
-- **Ice:** whether ice sheets shaped the terrain (fjords, glacial valleys). Its scope is an open question (§9).
+Open (proposal for approval, 2026-12-11). A coarse annual-mean climate, computed once by Proceed to shape terrain
+and drainage (step 4). It is not the gameplay climate: that is a later system, which reads the fixed geography and
+never changes it (§1, §6.1).
+
+### 5.1 Inputs
+
+- The final planet's elevation at the vertices (base' + profiles, §4.2.3) and the sea level at the chosen moment.
+- The saved environment settings: day length, axial tilt, surface pressure, star flux, water inventory.
+- The global mean surface temperature at the chosen moment, from the Surface system's climate (`ClimateState.tempK`).
+  Nothing in the Surface system varies with latitude today; this step adds that, for the formation climate only.
+
+### 5.2 Proposed model (per vertex, on the ~20k-vertex mesh)
+
+1. **Temperature.** Global mean + a latitude term from annual-mean insolation for the axial tilt (analytic), scaled
+   by how well the atmosphere carries heat poleward (less contrast for thick atmospheres) − 6.5 K per km above sea
+   level. Ocean vertices are moderated toward the zonal mean.
+2. **Circulation.** The number of cells per hemisphere from the rotation rate (Earth's 24 h → 3; slow rotation → 1;
+   fast → more and narrower; an empirical scaling, labelled as such). The cells give each latitude its prevailing
+   wind (trade winds, westerlies, polar easterlies) and whether air rises there (wet: the equatorial and polar fronts)
+   or sinks (dry: the subtropical highs).
+3. **Moisture.** Air picks up moisture over open water (more when warmer, by Clausius–Clapeyron) and carries it
+   downwind across the mesh, a few hundred passes of upwind transport. Over land it rains out a fraction per step,
+   more where the band rises and where the wind climbs a slope, so mountains get wet windward sides and rain shadows
+   behind them, and interiors far from the sea dry out.
+4. **Ice.** Where the formation temperature is below freezing all year on land, an ice fraction. The terrain effects
+   (fjords, U-shaped valleys) wait for the coastline step (§7).
+
+### 5.3 Outputs (proposed: stored)
+
+Per vertex: mean temperature (K), precipitation (mm/yr), prevailing wind (tangent vector, m/s), ice fraction; about
+20 bytes per vertex (~0.5 MB at 20k vertices). Proposed as new sections in detail.bin (a minor version of the terrain
+descriptor contract, so older worlds without them recompute on load). Stored rather than recomputed because the
+hydrology (step 4) is stored: a later algorithm change must not leave saved rivers out of step with the climate that
+made them (§9 question 2).
+
+### 5.4 Checks
+
+Flat map views of temperature, precipitation and wind. With Earth-like settings: wet tropics, dry belts near 20–30°,
+wet mid-latitude west coasts, rain shadows behind ranges, dry continental interiors; land precipitation of the order
+of Earth's ~700 mm/yr mean. Cost measured at 20k vertices (target: well under the few seconds Proceed already takes).
 
 ## 6. Hydrology
 

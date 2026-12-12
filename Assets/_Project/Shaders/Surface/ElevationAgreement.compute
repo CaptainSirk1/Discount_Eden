@@ -1,11 +1,16 @@
-// Evaluates the shader's relief noise (SD_FbmAdditive, no footprint fade) at given material coordinates, for the
-// Elevation Agreement Test (Scripts/Surface/Editor/ElevationAgreementTest.cs): GPU float vs the CPU ElevationFunction.
+// Evaluates the shader's elevation terms for the Elevation Agreement Test (Scripts/Surface/Editor/ElevationAgreementTest.cs):
+// GPU float vs the CPU ElevationFunction.
+//   Eval:   version 1 relief noise (SD_FbmAdditive, no footprint fade) at material coordinates.
+//   EvalV2: version 2 height above the interpolated base: feature profiles (per triangle) + grain detail, no footprint.
 #pragma kernel Eval
-#include "SurfaceDetail.hlsl"
+#pragma kernel EvalV2
+#include "ElevationV2.hlsl"
 
-StructuredBuffer<float3> _Points;    // unit material coordinates
-RWStructuredBuffer<float> _Out;      // fbm value (multiply by the relief amplitude for km)
-float _Freq;
+StructuredBuffer<float3> _Points;    // Eval: unit material coordinates; EvalV2: unit directions
+RWStructuredBuffer<float> _Out;      // Eval: fbm value (× relief for km); EvalV2: km
+StructuredBuffer<uint> _Tri;         // EvalV2: containing triangle
+StructuredBuffer<float4> _G0, _G1, _Oc;   // EvalV2: interpolated grain tensor and relief, ocean province
+float _Freq, _Relief, _RadiusKm;
 int _Octaves;
 int _Count;
 
@@ -14,4 +19,13 @@ void Eval(uint3 id : SV_DispatchThreadID)
 {
     if ((int)id.x >= _Count) return;
     _Out[id.x] = SD_FbmAdditive(_Points[id.x] * _Freq, _Octaves, 0u, 0.0);
+}
+
+[numthreads(64, 1, 1)]
+void EvalV2(uint3 id : SV_DispatchThreadID)
+{
+    if ((int)id.x >= _Count) return;
+    float3 p = _Points[id.x];
+    _Out[id.x] = EV_HeightAboveBaseKm(p, p * _Freq, _G0[id.x], _G1[id.x], _Oc[id.x], _Tri[id.x], _Octaves, _Relief,
+                                      _RadiusKm, 0.0, 0.0);
 }
