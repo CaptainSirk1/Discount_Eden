@@ -1188,6 +1188,60 @@ model has no way to move the rain belt over a continent in summer while its trop
 in order: cooler tropical seas (upwelling and the cold tongue, §5.1.7 item 3), then a rain belt that follows where
 moist air converges (the land–sea winds' convergence) rather than the warmest latitude.
 
+### 5.1.10 Wind-driven upwelling (Experimental, 2026-12-13)
+
+Follows §5.1.7 item 3 (no eastern-boundary or equatorial upwelling; tropical seas too warm).
+
+**Ekman upwelling** (`OceanGyres.EkmanUpwelling`). The wind stress moves the surface layer at M = up × τ / (ρ₀ f), to
+the right of the wind in the north. The map frame's east × north points down (`GeographicEast`), so in the code
+"right of the wind" is `cross(up, τ)`; the first version had it backwards and downwelled on the equator. |f| is held
+at least its value at 5° (sign kept, so the trades still drive water apart at the equator). The divergence of M over
+each dual cell, with land carrying none (so water pushed off a coast is replaced from below), is the vertical
+velocity, capped at ±3·10⁻⁵ m/s (2.6 m/day). In the ocean step, rising water mixes the mixed layer toward the layer
+below, and that layer toward the overturning's abyssal water; sinking water mixes the mixed layer down into the layer
+below.
+
+**Position across the basin.** Cooling the whole equator evenly took the western Pacific warm pool from 31 to 22 °C
+and tropical land with it (Singapore −5 K). On Earth the trades pile warm water against the western side of a basin,
+so the cold water below is near the surface only toward the east. Upwelling is scaled by the squared share of the way
+across its basin from the western shore (distances to land marching east and west through neighbours within 60°),
+and by 1 − exp(−width / 8000 km), so narrow seas between islands (Indonesia) don't upwell.
+
+**Equatorial trades** (`EquatorTradeMs` 6 m/s). The band circulation's zonal wind came only from its meridional flow
+turning, so it was zero at the rainy band and nothing drove the equatorial upwelling. An easterly now fades over a
+third of the tropical cell either side (~10° on Earth; narrower on fast spinners).
+
+**Earth sea-surface temperatures** (yearly mean, °C):
+
+| Place | Before | Now | Earth |
+|---|---|---|---|
+| Equatorial Pacific 110° W | 31.3 | 23.7 | 24 |
+| Equatorial Pacific 140° W | 31.2 | 24.7 | 26 |
+| Equatorial Pacific 170° W | — | 27.6 | 28 |
+| Warm pool 160° E | 31.4 | 30.8 | 29.5 |
+| Equatorial Atlantic 10° W | 31.1 | 26.4 | 25.5 |
+| Equatorial Indian 70° E | — | 28.7 | 28.5 |
+| Peru 15° S | 27.0 | 23.8 | 19 |
+| Benguela 20° S | 24.8 | 24.1 | 18 |
+
+Stations: **4.92 K** / 0.617 (from 4.94 / 0.613). Tropical land is closer (Manaus 28.2 → 27.6 °C, Lagos 28.4 → 27.6,
+Lima 26.9 → 24.3). Rain moves only through the new trades (0.613 → 0.617), because the moisture step runs on the first
+temperature pass, before the ocean currents and upwelling: rain doesn't see the cooler seas yet.
+
+**Generated planets** (formation climate in memory, saves unchanged; on / off):
+
+| | Tropical SST | Rain on land | Wettest land (p99) |
+|---|---|---|---|
+| Earth-like 1618 | 20.7 … 29.8 °C | 818 mm | 3,031 mm |
+| Dry cold 4242 | 5.8 … 19.5 / 4.6 … 19.7 °C | 218 / 211 mm | 2,962 / 3,014 mm |
+| Wet hot 7777 | 35.9 … 48.4 / 45.6 … 48.7 °C | 613 / 506 mm | 12,172 / 7,672 mm |
+
+The wet hot world's small, high islands catch more trade-wind rain. Its tropical seas reaching 48 °C predate this step.
+
+**Still missing:** coastal upwelling is weak (Peru and Benguela 5–6 K warm). The band winds along those coasts aren't
+the equatorward winds of the subtropical highs, and one mesh cell (~150 km) is wider than the upwelling strip. The
+moisture step should run on the temperatures after the ocean, which is the step the monsoon waits on (§5.1.9).
+
 ### 5.2 Surface look from orbit (Experimental, 2026-12-11; view only)
 
 **Problem.** After version 3 the coastlines no longer followed the mesh, but land still looked blobby: colour came only

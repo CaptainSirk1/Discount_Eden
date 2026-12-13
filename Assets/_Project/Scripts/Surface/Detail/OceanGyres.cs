@@ -26,6 +26,104 @@ namespace PlanetGen.Surface.Detail
         public const float BoundaryWidthSpacings = 2f;
 
         /// <summary>Ocean current velocity per vertex (m/s, tangent; zero on land), and the streamfunction (m³/s).</summary>
+        /// <summary>Wind-driven (Ekman) vertical velocity at the base of the mixed layer, m/s, + up (§5.1.10). The wind
+        /// stress moves the surface layer at M = up × τ / (ρ₀ f) (the map frame's handedness) (to the right of the wind in the north, the left in the
+        /// south), |f| held at least its value at EkmanMinLatDeg so the equator stays finite (sign kept, so the trade
+        /// winds still drive water apart there). Its divergence over each vertex's dual cell, land carrying none (so
+        /// transport off a coast is replaced from below), is the upwelling; scaled by EkmanScale and capped at
+        /// ±EkmanMaxMs.</summary>
+        public static float[] EkmanUpwelling(float3[] pos, MeshAdjacency adj, bool[] ocean, float3[] windMs, float3 spinAxis,
+                                             float rotationDays, float radiusM)
+        {
+            int n = pos.Length;
+            float omega = 2f * math.PI / (math.max(rotationDays, 1e-3f) * 86400f);
+            float fMin = 2f * omega * math.sin(math.radians(EkmanMinLatDeg));
+            var M = new float3[n];
+            for (int i = 0; i < n; i++)
+            {
+                if (!ocean[i]) continue;
+                float3 up = math.normalize(pos[i]);
+                float sl = math.dot(up, spinAxis);
+                float f = 2f * omega * sl;
+                f = (sl >= 0f ? 1f : -1f) * math.max(math.abs(f), fMin);
+                float3 tau = AirDensity * DragCoefficient * math.length(windMs[i]) * windMs[i];
+                // right of the wind is cross(up, τ): the map frame's east × north points down (GeographicEast)
+                M[i] = math.cross(up, tau) / (WaterDensity * f);   // m²/s
+            }
+            const float w = 0.57735027f;
+            // distances to the basin's eastern and western shores, km, marching east or west (neighbours within 60°):
+            // the trades pile warm water against the western side, so the cold water below is near the surface only
+            // toward the east of a wide basin
+            var dEast = ShoreDistance(pos, adj, ocean, spinAxis, radiusM, 1f);
+            var dWest = ShoreDistance(pos, adj, ocean, spinAxis, radiusM, -1f);
+            var res = new float[n];
+            System.Threading.Tasks.Parallel.For(0, n, i =>
+            {
+                if (!ocean[i]) return;
+                float flux = 0f;
+                for (int k = adj.start[i]; k < adj.start[i + 1]; k++)
+                {
+                    int j = adj.nb[k];
+                    float3 d = pos[j] - pos[i];
+                    float len = math.length(d);
+                    if (len <= 0f) continue;
+                    flux += math.dot(0.5f * (M[i] + M[j]), d / len) * len * w * radiusM;   // out of the cell, m³/s
+                }
+                float up = flux / (adj.vertexArea[i] * radiusM * radiusM) * EkmanScale;
+                if (up > 0f && EkmanBasinKm > 0f)
+                {
+                    // share of the way across the basin from its western shore (open all round: 1), squared, and
+                    // narrow seas (between islands) held back
+                    float de = math.min(dEast[i], 4e4f), dw = math.min(dWest[i], 4e4f), width = de + dw;
+                    float across = width > 0f ? dw / width : 1f;
+                    up *= across * across * (1f - math.exp(-width / EkmanBasinKm));
+                }
+                res[i] = math.clamp(up, -EkmanMaxMs, EkmanMaxMs);
+            });
+            return res;
+        }
+
+        /// <summary>Distance (km) from each ocean vertex to land marching east (sign 1) or west (−1), through neighbours
+        /// within 60° of that direction; land 0, no land that way float.MaxValue.</summary>
+        static float[] ShoreDistance(float3[] pos, MeshAdjacency adj, bool[] ocean, float3 spinAxis, float radiusM, float sign)
+        {
+            int n = pos.Length;
+            var dEast = new float[n];
+            for (int i = 0; i < n; i++) dEast[i] = ocean[i] ? float.MaxValue : 0f;
+            var upv = new float3[n]; var eastv = new float3[n];
+            for (int i = 0; i < n; i++)
+            {
+                upv[i] = math.normalize(pos[i]);
+                eastv[i] = sign * math.normalizesafe(math.cross(upv[i], spinAxis));   // the map frame's east (GeographicEast)
+            }
+            for (int pass = 0; pass < 400; pass++)
+            {
+                bool changed = false;
+                for (int i = 0; i < n; i++)
+                {
+                    if (!ocean[i]) continue;
+                    for (int k = adj.start[i]; k < adj.start[i + 1]; k++)
+                    {
+                        int j = adj.nb[k];
+                        float3 d = pos[j] - pos[i];
+                        float len = math.length(d);
+                        if (len <= 0f || math.dot(d / len, eastv[i]) < 0.5f || dEast[j] == float.MaxValue) continue;
+                        float cand = dEast[j] + len * radiusM * 0.001f;
+                        if (cand < dEast[i]) { dEast[i] = cand; changed = true; }
+                    }
+                }
+                if (!changed) break;
+            }
+            return dEast;
+        }
+
+        /// <summary>Ekman upwelling tunables (§5.1.10): the floor latitude for f, an overall scale (0: off) and the cap
+        /// (m/s). Tunable while open.</summary>
+        public static float EkmanMinLatDeg = 5f, EkmanScale = 1f, EkmanMaxMs = 3e-5f;
+        /// <summary>Upwelling scales with the squared share of the way across its basin from the western shore, and
+        /// basins narrower than about this width (km) hold it back (0: neither).</summary>
+        public static float EkmanBasinKm = 8000f;
+
         public static float3[] Solve(float3[] pos, MeshAdjacency adj, bool[] ocean, float3[] windMs, float3 spinAxis,
                                      float rotationDays, float radiusM, float upperOceanM, out float[] psi)
         {

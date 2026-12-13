@@ -129,6 +129,9 @@ namespace PlanetGen.Surface.Detail
         /// coastal range takes ~10% of the moisture flux (Western Ghats ~5–10%); 0.5 (to 2026-12-12) gave coastal
         /// cells 15–23 m/yr and made land wetter than the ocean.</summary>
         public const float ClimbRainPerKm = 0.1f;
+        /// <summary>Easterly wind at the rainy band (m/s, fading over a third of the tropical cell either side, ~10° on Earth; §5.1.10): the equatorial trades
+        /// that drive the equatorial upwelling. Tunable while open.</summary>
+        public static float EquatorTradeMs = 6f;
         /// <summary>Rain from air climbing a slope needs humid air (§5.1.9): none below ClimbRh0 relative humidity
         /// (q / q_sat), rising to the full rate at saturation. Gentle desert plateaus (Arabia, central Australia,
         /// Namibia) otherwise wring rain out of dry air.</summary>
@@ -192,6 +195,7 @@ namespace PlanetGen.Surface.Detail
             /// <summary>Thermohaline overturning and the upper ocean's salinity (§5.1.6); evaporation from the sea,
             /// mm/yr. Not saved.</summary>
             public Overturning.Result overturning; public float[] evaporationMmYr;
+            public float[] ekmanUpwellingMs;   // wind-driven vertical velocity, m/s, + up (§5.1.10); null without currents
             public float seaLevelKm;
             public int cells;
             /// <summary>Diagnostics: the moisture model's global mean rain (model units per step) and the factor that
@@ -389,7 +393,7 @@ namespace PlanetGen.Surface.Detail
                 if (ocean[i]) evapMm[i] = (float)((seasonEvap[0][i] + seasonEvap[1][i] + seasonEvap[2][i] + seasonEvap[3][i]) * scale / Seasons);
             long tMoist = sw.ElapsedMilliseconds;
 
-            float3[] current = null; float[] gyrePsi = null; long gyreMs = 0; float gyreCourant = 0f;
+            float3[] current = null; float[] gyrePsi = null; float[] ekman = null; long gyreMs = 0; float gyreCourant = 0f;
             Overturning.Result overturning = null;
             // dry ground's surface excess, from the first pass's temperatures and this precipitation
             dryK = new float[Months][];
@@ -430,8 +434,9 @@ namespace PlanetGen.Surface.Detail
                                                 MixedLayerM + DeepLayerM);
                 var flow = new float3[n];
                 for (int i = 0; i < n; i++) flow[i] = current[i] + overturning.velocityMs[i];
+                ekman = OceanGyres.EkmanUpwelling(pos, adj, ocean, windMean, spinSign * ay, o.RotationDays, R * 1000f);
                 T0 = EnergyBalance(Q, ocean, lapse, adj, inp, o, R, cover, out sst, out seaIce, pos, flow,
-                                   overturning.upwellingMs, overturning.abyssK, out gyreCourant);
+                                   overturning.upwellingMs, overturning.abyssK, ekman, out gyreCourant);
                 } else T0 = EnergyBalance(Q, ocean, lapse, adj, inp, o, R, cover, out sst, out seaIce);
                 SurfaceTemperatures();
             }
@@ -466,7 +471,7 @@ namespace PlanetGen.Surface.Detail
                 temperatureK = Tann, warmestMonthK = Twarm, coldestMonthK = Tcold, precipitationMmYr = precip,
                 precipitationSeasonMmYr = precipS, windMs = windMean, iceFraction = ice, seaLevelKm = sea, cells = cells,
                 seaSurfaceK = sst, seaIceFraction = seaIce, oceanCurrentMs = current, gyreStreamM3s = gyrePsi,
-                gyreMs = gyreMs, gyreCourant = gyreCourant, overturning = overturning, evaporationMmYr = evapMm,
+                gyreMs = gyreMs, gyreCourant = gyreCourant, overturning = overturning, evaporationMmYr = evapMm, ekmanUpwellingMs = ekman,
                 rawMeanRain = (float)meanRain, rainScale = scale,
                 insolationMs = tIns, temperatureMs = tTemp - tIns + (tTemp2 - tMoist), moistureMs = tMoist - tTemp
             };
@@ -589,12 +594,13 @@ namespace PlanetGen.Surface.Detail
         /// <param name="seaIce">Ocean vertices: share of the year's months that start with sea ice; 0 elsewhere.</param>
         static float[][] EnergyBalance(float[][] Q, bool[] ocean, float[] lapseK, MeshAdjacency adj, FormationClimateInputs inp, OrbitSpin o, float R,
                                        float[] snowCover, out float[] sstK, out float[] seaIce)
-            => EnergyBalance(Q, ocean, lapseK, adj, inp, o, R, snowCover, out sstK, out seaIce, null, null, null, 0f, out _);
+            => EnergyBalance(Q, ocean, lapseK, adj, inp, o, R, snowCover, out sstK, out seaIce, null, null, null, 0f, null, out _);
 
         /// <param name="currentMs">Ocean current (m/s) carrying the mixed and deep layers' heat each month; null: none.</param>
         static float[][] EnergyBalance(float[][] Q, bool[] ocean, float[] lapseK, MeshAdjacency adj, FormationClimateInputs inp, OrbitSpin o, float R,
                                        float[] snowCover, out float[] sstK, out float[] seaIce,
-                                       float3[] pos, float3[] currentMs, float[] upwellingMs, float abyssK, out float courant)
+                                       float3[] pos, float3[] currentMs, float[] upwellingMs, float abyssK, float[] ekmanMs,
+                                       out float courant)
         {
             // Per vertex (unit-sphere area a): a·C·dT/dt = a·(absorbed − OLR) + w·Σ(T_j − T_i). On an equilateral mesh the
             // cotangent Laplacian weight is 1/√3 per edge, so w = D/√3 whatever the resolution (D in W/m²/K, the
@@ -721,6 +727,23 @@ namespace PlanetGen.Surface.Detail
                                 if (!ocean[i] || upwellingMs[i] <= 0f) continue;
                                 float f = 1f - math.exp(-upwellingMs[i] * dt / (MixedLayerM + DeepLayerM));
                                 Td[i] += f * (abyssK - Td[i]); To[i] = math.max(To[i] + f * (abyssK - To[i]), FreezeK);
+                            }
+                        // wind-driven (Ekman) vertical motion (§5.1.10): rising water replaces the mixed layer with the
+                        // layer below and that layer with water from beneath it (the overturning's abyssal water);
+                        // sinking water carries the mixed layer down into the layer below
+                        if (ekmanMs != null)
+                            for (int i = 0; i < n; i++)
+                            {
+                                if (!ocean[i] || ekmanMs[i] == 0f) continue;
+                                float wv = ekmanMs[i];
+                                float fm = 1f - math.exp(-math.abs(wv) * dt / MixedLayerM);
+                                float fd = 1f - math.exp(-math.abs(wv) * dt / DeepLayerM);
+                                if (wv > 0f)
+                                {
+                                    To[i] = math.max(To[i] + fm * (Td[i] - To[i]), FreezeK);
+                                    Td[i] += fd * (abyssK - Td[i]);
+                                }
+                                else Td[i] += fd * (To[i] - Td[i]);
                             }
                         // the mixed layer at its freezing point under ice stays there; warm water arriving melts ice
                         for (int i = 0; i < n; i++)
@@ -889,6 +912,9 @@ namespace PlanetGen.Surface.Detail
                 float sgn = psi >= 0f ? 1f : -1f;
                 float v = (towardBand ? -sgn : sgn) * 0.5f * BaseWindMs * shape;          // north (+) or south
                 float u = 2f * v * math.clamp(lat / 10f, -1f, 1f);                       // poleward → westerly, equatorward → easterly
+                // the trades keep blowing from the east across the rainy band (§5.1.10), where the meridional flow
+                // turned into zonal wind fades out
+                if (k == 0) { float tw = 30f / cells; u -= EquatorTradeMs * math.exp(-(psi / tw) * (psi / tw)); }
                 float3 eg = GeographicEast(p);
                 float3 north = math.cross(eg, p);
                 float3 ws = u * spinSign * eg + v * north;

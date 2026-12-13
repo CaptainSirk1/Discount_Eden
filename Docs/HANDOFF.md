@@ -59,10 +59,12 @@ next, and practical notes.
    baseline)" from ETOPO relief and Seton sea-floor ages, measured mode in the pipeline. Its climate confirms the
    items below on real geography: subtropical deserts far too wet and cool, no monsoon, high latitudes too dry,
    Western Europe ~7 °C too cold; global rain and land rain match Earth. Use it as the reference for the climate work:
-   `EarthImport.ClimateCheck` scores 43 stations (now 4.94 K / 0.613 log10 P). First fixes and the diagnosis
+   `EarthImport.ClimateCheck` scores 43 stations (now 4.92 K / 0.617 log10 P). First fixes and the diagnosis
    are in FINAL_DETAIL_PASS.md §5.1.7; the seasonal transport split and land–sea winds in §5.1.8; rain placement
-   (humid-air slope rain; what was tried) in §5.1.9. Remaining: no monsoon (needs cooler tropical seas first:
-   upwelling), hot deserts still too wet, cold far North Atlantic, orographic spikes.
+   (humid-air slope rain; what was tried) in §5.1.9; wind-driven upwelling and equatorial trades in §5.1.10 (Pacific
+   cold tongue and warm pool now Earth-like). Next: run the moisture step on the temperatures after the ocean, so
+   rain sees the cooler seas (the monsoon waits on it). Also: hot deserts still too wet, cold far North Atlantic,
+   weak coastal upwelling, orographic spikes.
 1. **Hot deserts and closed basins** (§6.3, "Arid land and closed basins", measured 2026-12-13): rain on land and
    total drylands are now Earth-like, but hyper-arid and arid land is a third to a half of Earth's (half the dry land
    is polar desert), and dry land drains nowhere less often (~22 % vs ~50 %). Candidates: a stronger subtropical dry
