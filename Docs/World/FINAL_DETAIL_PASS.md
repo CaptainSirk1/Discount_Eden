@@ -1635,6 +1635,30 @@ so they reach a **high stand**, not the rim:
   closure, wind) is not modelled; the high-stand factor is a placeholder for the climate's past variability. A wetter
   gameplay climate can raise a lake over its flats (gameplay lake levels, later).
 
+#### Arid land and closed basins (measured 2026-12-13, current climate with ocean circulation)
+
+UN aridity index (precipitation / PET, PET by `Hydrology.PetMm`), share of land; ice-covered land (ice fraction > 0.5)
+apart. Earth (UNEP): hyper-arid ~7.5 %, arid ~12 %, semi-arid ~18 %, dry sub-humid ~10 %; closed basins ~18–20 %.
+
+| World | Land | Rain on land | Hyper-arid | Arid | Semi-arid | Dry sub-humid | Drylands | Closed land |
+|---|---|---|---|---|---|---|---|---|
+| Showcase 31415 (2,704 Myr) | 20 % | 1,108 mm | 0.7 % | 5.1 % | 26.5 % | 9.7 % | 42 % | 8.7 % |
+| Earth-like 2718 (2,000 Myr) | 27 % | 677 mm | 0.5 % | 6.0 % | 28.0 % | 9.9 % | 44 % | 6.1 % |
+| Earth-like 1618 (2,000 Myr) | 33 % | 870 mm | 3.1 % | 8.4 % | 22.0 % | 7.2 % | 41 % | 2.7 % |
+
+Findings:
+- Rain on land is now near Earth's (~800 mm); the 1,050–1,250 mm measured before the ocean circulation (§5.1.4–5.1.6)
+  is gone. The total dryland share matches Earth's.
+- **Too little true desert:** hyper-arid and arid land is a third to a half of Earth's, semi-arid land too much. On the
+  showcase, 21.5 % of the land gets < 250 mm/yr (Earth-like), but half of that dry land has a mean below 0 °C: polar
+  deserts. Hot, dry subtropical deserts are under-represented: the subtropical dry belt is weak. Part may be the PET
+  rule, temperature-only (Thornthwaite-like), which under-predicts evaporation demand in hot deserts against the
+  Penman-based UN index.
+- **Dry land is closed less often than on Earth:** 21.6 % of the showcase's dry land (< 250 mm) drains nowhere, 5.1 %
+  of its wetter land. On Earth roughly half of the drylands are endorheic.
+- So the low closed-basin share has two causes: fewer hot deserts (climate) and fewer basins kept closed within the
+  deserts (terrain: erosion and infill, or too few tectonic basins). Open; see the handoff for the proposed order.
+
 #### Phase C: valley carving (elevation function version 5) — deferred (orbital visibility rule, 2026-12-12)
 
 Trunks become a new feature class, `River` (appended to `FeatureType`). They reach every pixel through the existing

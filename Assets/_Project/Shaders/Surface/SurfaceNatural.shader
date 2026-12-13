@@ -27,6 +27,7 @@ Shader "PlanetGen/SurfaceNatural"
         // set by PlanetEnvironment on every redraw
         [HideInInspector] _SeaLevel ("Sea level km", Float) = -1000000
         [HideInInspector] _ShowWater ("Water opacity (0 = hidden)", Float) = 0
+        [HideInInspector] _ShowIce ("Snow and ice (0 = hidden)", Float) = 1
         [HideInInspector] _Frozen ("Frozen", Float) = 0
         [HideInInspector] _WaterDeep ("Deep water colour", Vector) = (0.006, 0.02, 0.06, 0)
         [HideInInspector] _SkyRefl ("Sky reflection", Vector) = (0, 0, 0, 0)
@@ -72,6 +73,7 @@ Shader "PlanetGen/SurfaceNatural"
             float _Ambient, _EmissionExposure, _Glint, _Shininess;
             // water (set per redraw from the climate state)
             float _SeaLevel, _ShowWater, _Frozen;
+            float _ShowIce;                        // view only: 0 hides snow, ice sheets and sea ice
             float4 _WaterDeep, _SkyRefl, _SeaIce, _Absorb;   // linear; _Absorb: per metre
             // detail
             float _ElevVersion, _EvRadiusKm;
@@ -84,6 +86,9 @@ Shader "PlanetGen/SurfaceNatural"
             StructuredBuffer<float> _NvWater;     // hydrology phase B, per vertex: Hydrology.WaterCodes (land, sea, lake level km, dry)
             StructuredBuffer<float> _NvSalt;      // per vertex: Hydrology.SaltLevels (salt-pan level km around terminal lakes and in dry basins, else −1e6)
             float _Lakes;
+            // a measured planet (Docs/World/EARTH_BASELINE.md): the relief raster, km (u = lon/2π + ½, v = lat/π + ½)
+            Texture2D _ReliefTex; SamplerState sampler_ReliefTex;
+            float _Measured;
             // ocean mist
             float _Mist, _SteamSea, _MistLevel, _MistFreq, _MistPhase;
 
@@ -339,13 +344,15 @@ Shader "PlanetGen/SurfaceNatural"
                     float nP = SD_Fbm(pd * fP, 3, 503u, fwd * fP);
                     // higher ground (the detail relief above the mesh's height, dh km) keeps it longer, so the patches
                     // follow hills and valleys instead of floating like clouds
-                    float u = saturate(0.5 + 0.3 * (0.6 * nA + 0.4 * nP) - 1.5 * dh);   // noise only frays the edge
+                    // (at least 0.3: with no snow lying, the edge's lower end stays at zero cover; high ground far above
+                    // the vertex, as on a measured planet's escarpments, pushed it below and drew half-snow on bare rock)
+                    float u = clamp(0.5 + 0.3 * (0.6 * nA + 0.4 * nP) - 1.5 * dh, 0.3, 1.0);   // noise only frays the edge
                     float cover = frozenYr * lying * (1.0 - 0.6 * saturate(slope / 0.03 - 0.3));
                     float seasonal = 0.85 * smoothstep(u - 0.3, u + 0.3, cover * 1.15);
                     snow = max(snow, 0.9 * seasonal);
                 }
                 float3 snowCol = IceTone(cl.x - 273.15 - 6.5 * dh, warmC, precip, nA);
-                c = lerp(c, snowCol, snow);
+                c = lerp(c, snowCol, snow * _ShowIce);
                 return lerp(rock, c, _Cover);
             }
 
@@ -403,6 +410,15 @@ Shader "PlanetGen/SurfaceNatural"
                     nIn = normalize(s - gw * _BaseSlopeScale);
                 }
                 float hKm = baseKm + detailKm;
+                [branch] if (_Measured > 0.5)
+                {
+                    // measured planet: the raster is the elevation; the smooth base (vertex means) stays for the
+                    // broad shading, the rest becomes "detail" (bump, ridges)
+                    float2 uv = float2(atan2(pd.z, pd.x) / (2.0 * UNITY_PI) + 0.5, asin(clamp(pd.y, -1.0, 1.0)) / UNITY_PI + 0.5);
+                    hKm = _ReliefTex.SampleLevel(sampler_ReliefTex, uv, 0).r;
+                    detailKm = hKm - baseKm;
+                    relief = detailKm / max(_DetailRelief, 1e-3);
+                }
 
                 // ---- water per pixel (antialiased shoreline): the sea, or per triangle a lake's level (hydrology phase B)
                 float levelKm = _SeaLevel;
@@ -491,6 +507,7 @@ Shader "PlanetGen/SurfaceNatural"
                                * saturate(0.65 + 0.5 * SD_Fbm(pd * fT, 3, 503u, fwd * fT));
                     water += turb * float3(0.025, 0.045, 0.035);
                 }
+                seaIce *= _ShowIce;
                 water = lerp(water, iceCol, seaIce);
                 float3 albedo = lerp(rock, water, wet);
                 float3 nn = normalize(lerp(nl, s, wet));              // water is flat

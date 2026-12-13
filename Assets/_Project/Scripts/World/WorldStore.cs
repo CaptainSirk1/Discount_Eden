@@ -58,12 +58,16 @@ namespace PlanetGen.World
             File.WriteAllText(Path.Combine(folder, EnvironmentFile), world.environmentJson ?? "{}");
             File.WriteAllText(Path.Combine(folder, TerrainFile), world.terrainJson ?? "{}");
             if (world.detail != null) DetailFile.Write(Path.Combine(folder, DetailFileName), world.detail);
+            var files = new System.Collections.Generic.List<string> { GeologyFileName, EnvironmentFile, TerrainFile };
+            if (world.detail != null) files.Add(DetailFileName);
+            // a measured planet's relief (EARTH_BASELINE.md, provisional fine height layer) travels beside its geology
+            var relief = MeasuredRelief.For(geology);
+            if (relief != null) { relief.Write(Path.Combine(folder, MeasuredRelief.FileName)); files.Add(MeasuredRelief.FileName); }
             var m = new WorldManifest
             {
                 name = name, createdUtc = DateTime.UtcNow.ToString("o"),
                 seed = geology.header.seed, timeMyr = geology.header.timeMyr,
-                files = world.detail != null ? new[] { GeologyFileName, EnvironmentFile, TerrainFile, DetailFileName }
-                                             : new[] { GeologyFileName, EnvironmentFile, TerrainFile }
+                files = files.ToArray()
             };
             File.WriteAllText(Path.Combine(folder, ManifestFile), JsonUtility.ToJson(m, true));
             return folder;
@@ -78,6 +82,8 @@ namespace PlanetGen.World
             if (manifest.worldFormatVersion > WorldManifest.CurrentVersion)
                 throw new InvalidDataException($"World format {manifest.worldFormatVersion} is newer than this build.");
             var w = new WorldData { geology = GeologyFile.Read(Path.Combine(folder, GeologyFileName)) };
+            string rp = Path.Combine(folder, MeasuredRelief.FileName);
+            if (File.Exists(rp)) MeasuredRelief.Register(w.geology, MeasuredRelief.Read(rp));   // a measured planet
             string ep = Path.Combine(folder, EnvironmentFile);
             w.environmentJson = File.Exists(ep) ? File.ReadAllText(ep) : null;
             string tp = Path.Combine(folder, TerrainFile);
@@ -219,7 +225,8 @@ namespace PlanetGen.World
             if (env == null) return d;
             var inp = env.FormationClimateInputsAt(geology.header.timeMyr);
             int version = env.Terrain.version;
-            if (version >= 4) AddMargins(d, geology, inp, env.Terrain);   // erosion and margins, before the climate
+            bool measured = MeasuredRelief.For(geology) != null;   // a measured planet's terrain is already eroded
+            if (version >= 4 && !measured) AddMargins(d, geology, inp, env.Terrain);   // erosion and margins, before the climate
             AddFormationClimate(d, geology, inp, version);
             if (version >= 4) AddHydrology(d, geology, env.Terrain);   // drainage and lakes, from the formation climate
             return d;

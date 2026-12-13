@@ -155,6 +155,7 @@ namespace PlanetGen.Surface
         /// NaN if the direction can't be located.</summary>
         public double ElevationKm(double3 direction, int octaves)
         {
+            if (Inputs?.measured != null) return Inputs.measured.SampleKm(direction);   // measured planet: the raster
             if (!Locate(direction, out int t, out double3 w)) return double.NaN;
             if (Inputs == null) return BaseKm(t, w) + DetailKm(MaterialCoord(t, w), octaves);
             Interpolate(t, w, out var g0, out var g1, out var oc);

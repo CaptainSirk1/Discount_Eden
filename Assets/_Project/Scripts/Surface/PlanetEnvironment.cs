@@ -154,6 +154,9 @@ namespace PlanetGen.Surface
         [Tooltip("View only: opacity of oceans and sea ice. Lower it to see the sea floor's relief and rock beneath. Also " +
                  "on the planet inspector's View row.")]
         [Range(0f, 1f)] public float waterOpacity = 1f;
+        [Tooltip("View only: draw snow, glaciers, ice sheets and sea ice. Off shows the ground beneath their colour (an ice " +
+                 "sheet's shape stays: the elevation is its surface). Also on the planet inspector's View row.")]
+        public bool showIce = true;
         [Tooltip("View only: vertical exaggeration of the relief used for lighting (the mesh stays a sphere). Relief of a " +
                  "few km is invisible at planetary scale without it. 0 = smooth sphere.")]
         [Range(0f, 100f)] public float reliefExaggeration = 25f;
@@ -594,7 +597,7 @@ namespace PlanetGen.Surface
                             ExposureId = Shader.PropertyToID("_EmissionExposure"),
                             GlintId = Shader.PropertyToID("_Glint"),
                             SeaLevelId = Shader.PropertyToID("_SeaLevel"), ShowWaterId = Shader.PropertyToID("_ShowWater"),
-                            FrozenId = Shader.PropertyToID("_Frozen"), WaterDeepId = Shader.PropertyToID("_WaterDeep"),
+                            FrozenId = Shader.PropertyToID("_Frozen"), ShowIceId = Shader.PropertyToID("_ShowIce"), WaterDeepId = Shader.PropertyToID("_WaterDeep"),
                             SkyReflId = Shader.PropertyToID("_SkyRefl"), SeaIceId = Shader.PropertyToID("_SeaIce"),
                             AbsorbId = Shader.PropertyToID("_Absorb"), DetailFreqId = Shader.PropertyToID("_DetailFreq"),
                             DetailOctavesId = Shader.PropertyToID("_DetailOctaves"),
@@ -609,7 +612,8 @@ namespace PlanetGen.Surface
                             ReliefNoonId = Shader.PropertyToID("_ReliefNoon"), CoverId = Shader.PropertyToID("_Cover"),
                             ShelfTintId = Shader.PropertyToID("_ShelfTint"), NvClimateId = Shader.PropertyToID("_NvClimate"),
                             SeaIceStoredId = Shader.PropertyToID("_SeaIceStored"),
-                            NvWaterId = Shader.PropertyToID("_NvWater"), NvSaltId = Shader.PropertyToID("_NvSalt"), LakesId = Shader.PropertyToID("_Lakes"),
+                            NvWaterId = Shader.PropertyToID("_NvWater"), NvSaltId = Shader.PropertyToID("_NvSalt"),
+                            ReliefTexId = Shader.PropertyToID("_ReliefTex"), MeasuredId = Shader.PropertyToID("_Measured"), LakesId = Shader.PropertyToID("_Lakes"),
                             CrackFreqId = Shader.PropertyToID("_CrackFreq"), MagmaDetailId = Shader.PropertyToID("_MagmaDetail"),
                             SeamId = Shader.PropertyToID("_Seams");
 
@@ -1018,6 +1022,7 @@ namespace PlanetGen.Surface
             _evVertBase = _evBaseGrad = _evTri = _evTriNb = _nvColor = null;
             _nvClimate?.Release(); _nvClimate = null; _nvClimateSrc = null;
             _nvWater?.Release(); _nvWater = null; _nvSalt?.Release(); _nvSalt = null;
+            SafeDestroy(_reliefTex); _reliefTex = null; _reliefSrc = null;
         }
 
         void BindFeatureBuffers(Material mat)
@@ -1039,6 +1044,38 @@ namespace PlanetGen.Surface
             mat.SetBuffer(NvClimateId, on && _nvClimate != null ? _nvClimate : _evDummy16);
             mat.SetBuffer(NvWaterId, on && _nvWater != null ? _nvWater : _evDummy4);
             mat.SetBuffer(NvSaltId, on && _nvSalt != null ? _nvSalt : _evDummy4);
+            // a measured planet (EARTH_BASELINE.md): the view draws the relief raster itself
+            var mr = on ? _evInputs?.measured : null;
+            if (mr != _reliefSrc)
+            {
+                SafeDestroy(_reliefTex); _reliefTex = null; _reliefSrc = mr;
+                if (mr != null) _reliefTex = ReliefTexture(mr);
+            }
+            mat.SetTexture(ReliefTexId, _reliefTex != null ? _reliefTex : Texture2D.blackTexture);
+            mat.SetFloat(MeasuredId, _reliefTex != null ? 1f : 0f);
+        }
+
+        [System.NonSerialized] Texture2D _reliefTex;
+        [System.NonSerialized] MeasuredRelief _reliefSrc;
+
+        /// <summary>The measured relief as a half-float texture, km: row 0 the southernmost (v = latitude / π + ½),
+        /// u = longitude / 2π + ½, bilinear, wrapping in longitude.</summary>
+        static Texture2D ReliefTexture(MeasuredRelief r)
+        {
+            var px = new ushort[r.rows * r.cols];
+            for (int y = 0; y < r.rows; y++)
+            {
+                int src = (r.rows - 1 - y) * r.cols, dst = y * r.cols;
+                for (int x = 0; x < r.cols; x++) px[dst + x] = Mathf.FloatToHalf(0.001f * r.metres[src + x]);
+            }
+            var t = new Texture2D(r.cols, r.rows, TextureFormat.RHalf, false, true)
+            {
+                name = "Measured relief", hideFlags = HideFlags.DontSave,
+                filterMode = FilterMode.Bilinear, wrapModeU = TextureWrapMode.Repeat, wrapModeV = TextureWrapMode.Clamp,
+            };
+            t.SetPixelData(px, 0);
+            t.Apply(false, true);
+            return t;
         }
 
         void DestroyView()
@@ -1089,6 +1126,7 @@ namespace PlanetGen.Surface
             mat.SetFloat(SeaLevelId, _matSeaLevel);
             mat.SetFloat(ShowWaterId, natural && showWater && _matSeaLevel > -1e5f ? waterOpacity : 0f);
             mat.SetFloat(FrozenId, _matFrozen ? 1f : 0f);
+            mat.SetFloat(ShowIceId, showIce ? 1f : 0f);
             mat.SetVector(WaterDeepId, new Vector4(_matDeep.x, _matDeep.y, _matDeep.z, 0f));
             float3 sky = SurfaceWater.SkyFresnel * _matSky;
             mat.SetVector(SkyReflId, new Vector4(sky.x, sky.y, sky.z, 0f));

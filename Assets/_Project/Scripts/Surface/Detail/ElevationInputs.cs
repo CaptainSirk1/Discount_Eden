@@ -47,6 +47,10 @@ namespace PlanetGen.Surface.Detail
         public float4[] vertBase, baseGrad;
         public int[] tri, triNb;
 
+        /// <summary>A measured planet's relief (MeasuredRelief), or null: then baseKm is the measured vertex means and
+        /// the elevation function is the raster itself (no profiles, grain detail or generated base).</summary>
+        public MeasuredRelief measured;
+
         public int VertexCount => baseKm.Length;
 
         /// <param name="terrainVersion">The world's elevation function version (TerrainSettings.version): which
@@ -154,6 +158,18 @@ namespace PlanetGen.Surface.Detail
             var tri = s.triangles; var anyTri = new int[n];
             for (int t = tri.Length / 3 - 1; t >= 0; t--) { anyTri[tri[t * 3]] = t; anyTri[tri[t * 3 + 1]] = t; anyTri[tri[t * 3 + 2]] = t; }
             for (int i = 0; i < n; i++) inp.vertexProfileKm[i] = ElevationV2.ProfilesKm(pos[i], inp, anyTri[i], 0f, Rk, out _, out _);
+            var mr = MeasuredRelief.For(s);
+            if (mr != null)
+            {
+                // measured planet (EARTH_BASELINE.md): the measured heights replace the generated base, profiles and detail
+                inp.measured = mr;
+                var m = mr.VertexMeansKm(pos);
+                for (int i = 0; i < n; i++)
+                {
+                    inp.baseKm[i] = m[i]; inp.vertexProfileKm[i] = 0f;
+                    var f = inp.fab0[i]; f.w = 0f; inp.fab0[i] = f;
+                }
+            }
             BuildSmoothBase(s, adj, inp);
             return inp;
         }

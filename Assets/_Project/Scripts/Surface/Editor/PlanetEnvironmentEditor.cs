@@ -138,6 +138,18 @@ namespace PlanetGen.Surface
                     EditorUtility.SetDirty(env);
                     planet.MarkPreviewDirty();
                 }
+
+                EditorGUI.BeginChangeCheck();
+                bool ice = EditorGUILayout.ToggleLeft(new GUIContent("Ice",
+                    "Show snow, glaciers, ice sheets and sea ice. Visual only. Also on Planet Environment (Display → " +
+                    "Natural view)."), env.showIce, GUILayout.Width(40));
+                if (EditorGUI.EndChangeCheck())
+                {
+                    Undo.RecordObject(env, "Toggle ice");
+                    env.showIce = ice;
+                    EditorUtility.SetDirty(env);
+                    planet.MarkPreviewDirty();
+                }
             }
         }
 

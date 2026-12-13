@@ -581,9 +581,26 @@ namespace PlanetGen.Surface.Detail
         /// ≈ 2 × the vertex spacing), so rivers follow the terrain as drawn: on worn-down continents the grain's long
         /// octaves (~100 m) decide the drainage, and without them the per-vertex base drains radially (FINAL_DETAIL_PASS.md
         /// §6.3, seed survey). Version 4: the per-vertex base plus profiles.</summary>
+        /// <summary>Measured planets: the share of a vertex's area that must be open sea in the raster for the vertex
+        /// to count as sea in the routing, and the height it then takes (km, just below the raster's datum).</summary>
+        public static float MeasuredMarineShare = 0.3f;
+        const float MeasuredSeaKm = -0.01f;
+
         public static float[] Elevation(GeologicalSnapshot s, ElevationInputs ei, TerrainSettings terrain)
         {
             var e = new float[ei.VertexCount];
+            if (ei.measured != null)
+            {
+                // a measured planet: water runs along the valley floors the raster resolves, so each land vertex routes
+                // at its area's lowest cell (a gorge narrower than the mesh spacing, as the Yangtze's, still drains its
+                // basin), and a vertex whose area is largely open sea lies at sea (seas joined to the ocean by straits
+                // narrower than the mesh spacing, as the Red Sea, aren't closed lakes)
+                var f = ei.measured.VertexMarineFraction(s.position);
+                var lo = ei.measured.VertexFloorKm(s.position);
+                for (int i = 0; i < e.Length; i++)
+                    e[i] = f[i] >= MeasuredMarineShare ? math.min(ei.baseKm[i], MeasuredSeaKm) : lo[i];
+                return e;
+            }
             if (terrain.version < 5)
             {
                 for (int i = 0; i < e.Length; i++) e[i] = ei.baseKm[i] + ei.vertexProfileKm[i];

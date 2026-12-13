@@ -32,7 +32,8 @@ next, and practical notes.
   speckle), cold ground tone. Sharp sea-ice leads were tried and reverted (the grooves the user saw were ocean
   trenches seen through a low ocean opacity).
 - **Saved worlds** (`Application.persistentDataPath/Worlds`): "Planet 31415 at 2704 Myr" is the showcase; the six
-  "Survey … at 2000 Myr" worlds are the test set (Earth-like 2718/1618, Dry cold 4242/9021, Wet hot fast spin
+  "Survey … at 2000 Myr" worlds are the test set; "Planet 31415 at 2704 Myr (terrain v5)" (2026-12-13) is the
+  showcase redone with the current detail pass (contract 0.7.0, hydrology); the old save stays as it was (Earth-like 2718/1618, Dry cold 4242/9021, Wet hot fast spin
   1337/7777). Older test worlds may be deleted by the user. Saves keep the format they were written in; rerun the
   pass in memory with `SeedSurvey.Redetail`.
 
@@ -54,9 +55,16 @@ next, and practical notes.
 
 ## Next steps for the detail pass (suggested order)
 
-1. **Hydrology phases C–D** (§6.3): valley carving at ground LOD (with waterfalls, §6.3), sediment at real river
-   mouths. Phase B (lakes and salt flats in the Natural view) is built (2026-12-13). Open: closed-basin share on
-   Earth-like planets is low (1.6–6%, Earth ~18–20%); check how much of their land is arid first.
+0. **Earth baseline** (`Docs/World/EARTH_BASELINE.md`, built 2026-12-13, uncommitted): the saved world "Earth (measured
+   baseline)" from ETOPO relief and Seton sea-floor ages, measured mode in the pipeline. Its climate confirms the
+   items below on real geography: subtropical deserts far too wet and cool, no monsoon, high latitudes too dry,
+   Western Europe ~7 °C too cold; global rain and land rain match Earth. Use it as the reference for the climate work.
+1. **Hot deserts and closed basins** (§6.3, "Arid land and closed basins", measured 2026-12-13): rain on land and
+   total drylands are now Earth-like, but hyper-arid and arid land is a third to a half of Earth's (half the dry land
+   is polar desert), and dry land drains nowhere less often (~22 % vs ~50 %). Candidates: a stronger subtropical dry
+   belt in the climate, a PET rule with radiation and humidity, and basin retention in dry terrain.
+   Hydrology phases C–D (valley carving with waterfalls, sediment at river mouths) wait for the ground-LOD work.
+   Phase B (lakes and salt flats in the Natural view) is built (2026-12-13).
 2. **Coastlines** (§7): shelves drawn finer than the mesh (from distance to the coast, as the ocean depth comes from
    distance to the ridge), deltas, fjords where ice reached the coast, narrow rift seas. At the current mesh spacing
    the shelf is one vertex wide and barely shows from orbit.
@@ -73,7 +81,7 @@ next, and practical notes.
 1. **Land area and freeboard** (§9 question 10): the survey's Earth-like worlds have 28–31% land, the showcase ~20%.
 2. **The scene's showcase settings:** keep or restore (table above).
 3. **Climate tuning still open:** ice edges ~5° too far from the poles on the showcase (its northern ocean is a ring,
-   so the overturning spreads out); tropical sea surface 2–3 K warm; land rain ~1,050–1,250 mm/yr against Earth's ~800.
+   so the overturning spreads out); tropical sea surface 2–3 K warm. (Land rain is now 677–1,108 mm/yr, near Earth's ~800.)
 4. **Carried over:** timeline budgets (`replayBudgetMB` 768, `checkpointBudgetMB` 512); approval of
    `SURFACE_COMPOSITION.md` and `ATMOSPHERE_VIEW.md`; parameter audit proposals A, C/C′ and D; whether
    `TectonicsRuns/` is committed; the old flicker trigger.
