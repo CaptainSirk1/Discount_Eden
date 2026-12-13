@@ -81,6 +81,8 @@ Shader "PlanetGen/SurfaceNatural"
             // surface look (Docs/World/FINAL_DETAIL_PASS.md §5.2)
             float _ReliefNoon, _Cover, _ShelfTint, _SeaIceStored;
             StructuredBuffer<float4> _NvClimate;  // final planet, per vertex: formation climate (mean K, warmest month K, precipitation mm/yr, ice fraction)
+            StructuredBuffer<float> _NvWater;     // hydrology phase B, per vertex: Hydrology.WaterCodes (land, sea, lake level km, dry)
+            float _Lakes;
             // ocean mist
             float _Mist, _SteamSea, _MistLevel, _MistFreq, _MistPhase;
 
@@ -192,25 +194,53 @@ Shader "PlanetGen/SurfaceNatural"
                 return lerp(float3(0.40, 0.50, 0.61), float3(0.80, 0.82, 0.86), fresh);
             }
 
+            // Water level (km) of a triangle: Hydrology.WaterLevelKm's twin (FINAL_DETAIL_PASS.md §6.3 phase B). Codes:
+            // 3e6 coast, 2e6 land, 1e6 sea, else a lake level (km), −1e6 a dry basin. A triangle touching an inland depression or a
+            // lake's ring has the highest lake level among its vertices (none if no lake; at least the sea if it touches
+            // the sea); any other the sea. inland: whether it touches an inland depression or a lake's ring.
+            void WaterCode(float x, inout float L, inout bool inland, inout bool sea)
+            {
+                if (x == 1e6) sea = true;
+                else if (x != 2e6 && x != 3e6) { inland = true; L = max(L, x); }
+            }
+            // w: the point's barycentric weights. Toward vertices outside the lake and its ring the level falls by
+            // Hydrology.ShoreFadeKm (0.5 km), so the shore follows the terrain instead of ending at a triangle edge.
+            float WaterLevelKm(uint t, float3 w, out bool inland)
+            {
+                float a = _NvWater[_EvTri[t * 3]], b = _NvWater[_EvTri[t * 3 + 1]], c = _NvWater[_EvTri[t * 3 + 2]];
+                float L = -1e6; bool sea = false; inland = false;
+                WaterCode(a, L, inland, sea); WaterCode(b, L, inland, sea); WaterCode(c, L, inland, sea);
+                // the sea, lowered toward land away from the coast: inland dips below sea level stay dry
+                if (!inland) return _SeaLevel - 0.5 * (1.0 - dot(float3(a >= 5e5 && a != 2e6, b >= 5e5 && b != 2e6, c >= 5e5 && c != 2e6), w));
+                float3 isLake = float3(a > -5e5 && a < 5e5, b > -5e5 && b < 5e5, c > -5e5 && c < 5e5);
+                if (L > -5e5) L -= 0.5 * (1.0 - dot(isLake, w));
+                return sea ? max(L, _SeaLevel) : L;
+            }
+
             // Sea ice from the formation climate (final planets; replaces the planet-wide frozen switch there): f, the
             // share of the year under ice, from the climate's sea surface (contract 0.7.0) or, for older worlds,
             // estimated from months below −1.8 °C (FormationClimate.FreezeK); drawn is the annual mean. Where f is middling the pack is broken into floes (the marginal ice
             // zone), where it is high it is solid; ice present only part of the year is thinner and greyer, ice that
             // lasts the year carries snow (IceTone). Reads the climate of the ocean vertices of the triangle. Returns the
             // ice cover 0…1 and its colour.
-            float SeaIce(float3 pd, uint t, float3 w, float fwd, out float3 col)
+            // Lakes (lake = true) freeze at 0 °C, estimated from the air over their vertices (all of them land).
+            float SeaIce(float3 pd, uint t, float3 w, float fwd, bool lake, out float3 col)
             {
                 uint ia = _EvTri[t * 3], ib = _EvTri[t * 3 + 1], ic = _EvTri[t * 3 + 2];
-                float3 hv = float3(_EvVertBase[ia].w, _EvVertBase[ib].w, _EvVertBase[ic].w);
-                float3 wo = w * saturate((_SeaLevel - hv) / 0.05 + 0.5);
-                float so = wo.x + wo.y + wo.z;
-                w = so > 1e-4 ? wo / so : w;
+                if (!lake)
+                {
+                    float3 hv = float3(_EvVertBase[ia].w, _EvVertBase[ib].w, _EvVertBase[ic].w);
+                    float3 wo = w * saturate((_SeaLevel - hv) / 0.05 + 0.5);
+                    float so = wo.x + wo.y + wo.z;
+                    w = so > 1e-4 ? wo / so : w;
+                }
                 float4 cl = w.x * _NvClimate[ia] + w.y * _NvClimate[ib] + w.z * _NvClimate[ic];
                 float meanC = cl.x - 273.15, warmC = cl.y - 273.15;
                 float amp = max(warmC - meanC, 0.5);
                 // the climate's own sea ice (contract 0.7.0: share of the year, from its sea surface); older worlds:
                 // estimated from the (air) temperature
-                float f = _SeaIceStored > 0.5 ? cl.w : 1.0 - acos(clamp((-1.8 - meanC) / amp, -1.0, 1.0)) / UNITY_PI;
+                float frz = lake ? 0.0 : -1.8;
+                float f = _SeaIceStored > 0.5 && !lake ? cl.w : 1.0 - acos(clamp((frz - meanC) / amp, -1.0, 1.0)) / UNITY_PI;
                 float fF = _EvRadiusKm / 250.0;
                 // floe field, 250 km down to the pixel; warped so the value-noise lattice does not show as square floes
                 float3 q = pd * fF;
@@ -220,7 +250,7 @@ Shader "PlanetGen/SurfaceNatural"
                 // floes larger than a pixel break the edge up; smaller ones average to the concentration (a grey, thinning pack)
                 float floes = saturate((1.15 * conc - (0.5 + 0.5 * nF)) / 0.2);
                 float cover = lerp(conc, floes, 0.6);
-                float thick = warmC < -1.8 ? 1.0 : saturate((f - 0.4) / 0.6);
+                float thick = warmC < frz ? 1.0 : saturate((f - 0.4) / 0.6);
                 col = lerp(float3(0.30, 0.35, 0.40), IceTone(meanC, warmC, cl.z, nF), saturate(0.3 + 0.7 * thick));
                 return cover;
             }
@@ -229,13 +259,13 @@ Shader "PlanetGen/SurfaceNatural"
             // sediment in the lowlands, sand seas where it is dry and flat, darker damp ground where it is wet, snow
             // where the warmest month stays below freezing at the pixel's own height, and glaciers. No vegetation:
             // the planet has no life until the player brings it. Boundaries broken up by noise.
-            float3 SurfaceCover(float3 rock, float3 pd, uint t, float3 w, float hKm, float slope, float ridge, float fwd)
+            float3 SurfaceCover(float3 rock, float3 pd, uint t, float3 w, float hKm, float slope, float ridge, float fwd, bool inland)
             {
                 uint ia = _EvTri[t * 3], ib = _EvTri[t * 3 + 1], ic = _EvTri[t * 3 + 2];
                 // land climate only: a vertex under the sea has the ocean's climate, which would trace its triangle fan
-                // into the land around it
+                // into the land around it (inland depressions are land, even below sea level)
                 float3 hv = float3(_EvVertBase[ia].w, _EvVertBase[ib].w, _EvVertBase[ic].w);
-                float3 wl = w * saturate((hv - _SeaLevel) / 0.05 + 0.5);
+                float3 wl = inland ? w : w * saturate((hv - _SeaLevel) / 0.05 + 0.5);
                 float sl = wl.x + wl.y + wl.z;
                 w = sl > 1e-4 ? wl / sl : w;
                 float4 cl = w.x * _NvClimate[ia] + w.y * _NvClimate[ib] + w.z * _NvClimate[ic];
@@ -345,9 +375,24 @@ Shader "PlanetGen/SurfaceNatural"
                 }
                 float hKm = baseKm + detailKm;
 
-                // ---- water per pixel (antialiased shoreline)
-                float dKm = _SeaLevel - hKm;
-                float wet = _ShowWater * saturate(0.5 + dKm / max(fwidth(dKm), 1e-5));
+                // ---- water per pixel (antialiased shoreline): the sea, or per triangle a lake's level (hydrology phase B)
+                float levelKm = _SeaLevel;
+                bool inland = false;
+                [branch] if (_Lakes > 0.5)
+                {
+                    float3 lw = covW;
+                    if (_ElevVersion < 3.0)
+                    {
+                        lw = max(EV3_Weights(pd, _EvVertBase[_EvTri[prim * 3]].xyz, _EvVertBase[_EvTri[prim * 3 + 1]].xyz,
+                                             _EvVertBase[_EvTri[prim * 3 + 2]].xyz), 0.0);
+                        lw /= max(lw.x + lw.y + lw.z, 1e-12);
+                    }
+                    levelKm = WaterLevelKm(covT, lw, inland);
+                }
+                float dKm = levelKm - hKm;
+                // the level is constant per triangle: antialias with the terrain's own gradient (a level step between
+                // triangles must not widen the edge)
+                float wet = _ShowWater * saturate(0.5 + dKm / max(fwidth(hKm), 1e-5));
 
                 // ---- land: albedo texture and bump
                 float tex = SD_Fbm(mc * (_DetailFreq * 4.0), 3, 101u, fw * _DetailFreq * 4.0);
@@ -385,7 +430,7 @@ Shader "PlanetGen/SurfaceNatural"
                     float cn = dot(nIn, s);
                     float slope = length(nIn - s * cn) / max(cn, 0.05) / exag;   // true slope of the broad relief
                     float ridge = detailKm / max(_DetailRelief, 1e-3);          // crests > 0, hollows < 0
-                    rock = SurfaceCover(rock, pd, covT, covW, hKm, slope, ridge, fwd);
+                    rock = SurfaceCover(rock, pd, covT, covW, hKm, slope, ridge, fwd, inland);
                 }
                 float3 nl = BumpNormal(nIn, i.wpos, _BumpScale * detailKm);
                 // relief shading fades as the sun climbs: from orbit, mountains read near the terminator, hardly at noon
@@ -402,7 +447,7 @@ Shader "PlanetGen/SurfaceNatural"
                 [branch] if (_Cover > 0.0 && _ElevVersion >= 2.0)
                 {
                     float3 ic;
-                    float cov = SeaIce(pd, covT, covW, fwd, ic);
+                    float cov = SeaIce(pd, covT, covW, fwd, inland, ic);
                     seaIce = lerp(seaIce, cov, _Cover);
                     iceCol = lerp(iceCol, ic, _Cover);
                 }

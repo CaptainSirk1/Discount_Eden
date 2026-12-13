@@ -254,6 +254,81 @@ namespace PlanetGen.Surface.Detail
 
         public const float M3sPerKm3Yr = 1e9f / 3.15576e7f;
 
+        // ---- phase B: the water level the view and ground queries use (FINAL_DETAIL_PASS.md §6.3 phase B)
+        /// <summary>Per-vertex water codes: <see cref="SeaCode"/> on the sea (below sea level, not in an inland
+        /// depression), <see cref="CoastCode"/> on land next to it, <see cref="LandCode"/> on other land outside inland
+        /// depressions, the lake level (km) in a depression holding a lake and on the ring of vertices around it,
+        /// <see cref="DryCode"/> in a depression without one (no water, even below sea level).</summary>
+        public const float CoastCode = 3e6f, LandCode = 2e6f, SeaCode = 1e6f, DryCode = -1e6f;
+
+        /// <summary>Per-vertex water codes for the view (null without hydrology: the sea everywhere, as before).
+        /// tri: the mesh triangles; baseKm: each vertex's elevation in the view (km); seaKm: the sea level.
+        /// The lake level reaches one ring past the depression: the drawn terrain has finer detail than the hydrology's,
+        /// and dips below the level just outside it; without the ring the shore is cut off along triangle edges.</summary>
+        public static float[] WaterCodes(TerrainDescriptors d, int[] tri, float[] baseKm, float seaKm)
+        {
+            if (d == null || !d.header.hasHydrology || d.hydroDepression == null) return null;
+            int n = d.hydroDepression.Length;
+            var c = new float[n];
+            for (int v = 0; v < n; v++)
+            {
+                int k = d.hydroDepression[v];
+                if (k < 0 || d.depressionKind[k] == (byte)DepressionKind.Submerged) { c[v] = baseKm[v] < seaKm ? SeaCode : LandCode; continue; }
+                float L = d.depressionLakeKm[k];
+                c[v] = float.IsNaN(L) ? DryCode : L;
+            }
+            var ring = (float[])c.Clone();
+            for (int t = 0; t + 2 < tri.Length; t += 3)
+                for (int a = 0; a < 3; a++)
+                    if (c[tri[t + a]] == SeaCode)
+                        for (int b = 0; b < 3; b++) if (c[tri[t + b]] == LandCode) ring[tri[t + b]] = CoastCode;
+            for (int t = 0; t + 2 < tri.Length; t += 3)
+                for (int a = 0; a < 3; a++)
+                {
+                    float L = c[tri[t + a]];
+                    if (L <= 0.5f * DryCode || L >= 0.5f * SeaCode) continue;   // not a lake vertex
+                    for (int b = 0; b < 3; b++)
+                    {
+                        int u = tri[t + b];
+                        if (c[u] == LandCode && ring[u] != CoastCode) ring[u] = ring[u] == LandCode ? L : math.max(ring[u], L);
+                    }
+                }
+            return ring;
+        }
+
+        /// <summary>How far (km) a lake's level falls across the triangles just outside its ring, and the sea's away from
+        /// the coast, so a shore follows the terrain instead of ending at a triangle edge, and inland dips the hydrology
+        /// does not resolve stay dry.</summary>
+        public const float ShoreFadeKm = 0.5f;
+
+        /// <summary>Water level (km) at a point of a triangle from its vertices' codes and the point's barycentric weights
+        /// w (the shader's twin, SurfaceNatural.shader WaterLevelKm). A triangle touching an inland depression or a
+        /// lake's ring has the highest lake level among its vertices, lowered by <see cref="ShoreFadeKm"/> toward vertices
+        /// outside the lake and its ring (so the level is continuous), or no water if none holds a lake, but never less
+        /// than the sea if it touches the sea. Any other has the sea, lowered the same way toward vertices away from the
+        /// coast (dips below sea level inland, too small for the hydrology, stay dry). Water lies where the elevation is
+        /// below it.</summary>
+        public static float WaterLevelKm(float a, float b, float c, float3 w, float seaKm)
+        {
+            float L = DryCode; bool inland = false, sea = false;
+            Code(a, ref L, ref inland, ref sea); Code(b, ref L, ref inland, ref sea); Code(c, ref L, ref inland, ref sea);
+            if (!inland)
+                return seaKm - ShoreFadeKm * (1f - ((a >= 0.5f * SeaCode && a != LandCode ? w.x : 0f) + (b >= 0.5f * SeaCode && b != LandCode ? w.y : 0f)
+                                                    + (c >= 0.5f * SeaCode && c != LandCode ? w.z : 0f)));
+            float m = (IsLake(a) ? w.x : 0f) + (IsLake(b) ? w.y : 0f) + (IsLake(c) ? w.z : 0f);
+            if (L > 0.5f * DryCode) L -= ShoreFadeKm * (1f - m);
+            return sea ? math.max(L, seaKm) : L;
+        }
+
+        /// <summary>Whether a water code is a lake level (a lake's depression or its ring).</summary>
+        public static bool IsLake(float x) => x > 0.5f * DryCode && x < 0.5f * SeaCode;
+
+        static void Code(float x, ref float L, ref bool inland, ref bool sea)
+        {
+            if (x == SeaCode) sea = true;
+            else if (x != LandCode && x != CoastCode) { inland = true; L = math.max(L, x); }
+        }
+
         /// <summary>Derived hydrology: the stored graph run with a climate's runoff (FINAL_DETAIL_PASS.md §6.1).</summary>
         public sealed class Field
         {

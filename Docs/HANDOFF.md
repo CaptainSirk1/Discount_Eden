@@ -54,8 +54,8 @@ next, and practical notes.
 
 ## Next steps for the detail pass (suggested order)
 
-1. **Hydrology phases B–D** (§6.3): lakes in the Natural view (only what is visible from orbit, per the user's rule),
-   valley carving at ground LOD (with waterfalls, §6.3), sediment at real river mouths. Open: closed-basin share on
+1. **Hydrology phases C–D** (§6.3): valley carving at ground LOD (with waterfalls, §6.3), sediment at real river
+   mouths. Phase B (lakes in the Natural view) is built (2026-12-13); salt flats in dry basins are still to draw (§5.2). Open: closed-basin share on
    Earth-like planets is low (1.6–6%, Earth ~18–20%); check how much of their land is arid first.
 2. **Coastlines** (§7): shelves drawn finer than the mesh (from distance to the coast, as the ocean depth comes from
    distance to the ridge), deltas, fjords where ice reached the coast, narrow rift seas. At the current mesh spacing

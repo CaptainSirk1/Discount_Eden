@@ -1576,13 +1576,43 @@ The user wants rivers to have a maximum steepness: where a river would be steepe
   (feature profiles and the ice field give these). A step is a waterfall above a height threshold, rapids below.
 - **Data later:** knickpoints are derived, not stored; a debug overlay can list them once LOD carving exists.
 
-#### Phase B: lakes in the Natural view
+#### Phase B: lakes in the Natural view (built 2026-12-13, Experimental)
 
 The shader needs a water level per location: S everywhere, or the lake level inside a lake. Proposed: a per-vertex
 lake level, with each triangle taking the highest level of its lake vertices. Water is drawn where the elevation is
 below that level. Shorelines are mesh-accurate at orbit; finer LODs refine them. Lake water at the same depth reads
 like the ocean's (shelf tint and so on). Salt-flat tint for dry closed basins belongs to §5.2. CPU twin for
 ground-level and land/water queries; the agreement test gains a lake check.
+
+**As built.** Nothing new is stored: the view derives everything from phase A's fields.
+- `Hydrology.WaterCodes` gives each vertex a code: sea (below sea level, outside inland depressions), coast (land
+  next to the sea), land, a lake level (a depression holding a lake, and the ring of vertices around it), or dry (a
+  depression without a lake). The view uploads it as `_NvWater`; `Hydrology.WaterLevelKm` and the shader's
+  `WaterLevelKm` are twins.
+- Level per point, from the triangle the climate is read in (version 3: the warped base's triangle and weights):
+  - a triangle touching a lake's depression or ring: the highest lake level among its vertices, falling by
+    `ShoreFadeKm` (0.5 km) toward vertices outside the lake and its ring, so the level is continuous and the shore
+    follows the terrain instead of ending at a triangle edge (the drawn terrain has finer detail than the
+    hydrology's, and dips below the level just outside the depression);
+  - a triangle touching only a dry depression: no water, **even below sea level** (before, such basins showed sea);
+  - any other: the sea, falling by the same 0.5 km toward land vertices away from the coast. Coastal triangles keep
+    the exact sea level, so coastlines are unchanged; inland dips below sea level that the hydrology does not
+    resolve stay dry (before, they showed as polygonal patches of sea on flat lowland just above sea level).
+- Lake water uses the ocean's water colour and depth absorption. Lake ice is estimated from the air over the lake
+  (freezing at 0 °C instead of −1.8 °C), with the sea ice's look. The surface cover treats inland depressions as land
+  even below sea level.
+- Old worlds without hydrology (contract < 0.6.0) draw as before.
+
+**Checks (seed 1618 Earth-like at 2,000 Myr, detail pass rerun in memory):** compiles; elevation agreement test: GPU
+and CPU elevations differ by at most 5.07 m (rms 3.3 cm) and land/water, now against each point's water level,
+differs at **0** of 100,000 points at 7, 12 and 16 octaves (1,363 points in lake triangles, 6,903 in dry-basin
+triangles). Rendered from orbit: terminal and open lakes show with turquoise shallows; cold lakes freeze.
+
+**Known limitations:**
+- On near-flat lowland, shores (lake and sea alike) follow the smooth base's polygonal contours, visible as straight
+  edges; the terrain function's, not the water's (§7 coastlines).
+- Lakes are the formation climate's; gameplay lake levels are later work.
+- Salt flats in dry basins are not drawn yet (§5.2; visible from orbit, so they qualify).
 
 #### Phase C: valley carving (elevation function version 5) — deferred (orbital visibility rule, 2026-12-12)
 

@@ -609,6 +609,7 @@ namespace PlanetGen.Surface
                             ReliefNoonId = Shader.PropertyToID("_ReliefNoon"), CoverId = Shader.PropertyToID("_Cover"),
                             ShelfTintId = Shader.PropertyToID("_ShelfTint"), NvClimateId = Shader.PropertyToID("_NvClimate"),
                             SeaIceStoredId = Shader.PropertyToID("_SeaIceStored"),
+                            NvWaterId = Shader.PropertyToID("_NvWater"), LakesId = Shader.PropertyToID("_Lakes"),
                             CrackFreqId = Shader.PropertyToID("_CrackFreq"), MagmaDetailId = Shader.PropertyToID("_MagmaDetail"),
                             SeamId = Shader.PropertyToID("_Seams");
 
@@ -949,6 +950,18 @@ namespace PlanetGen.Surface
                                           : fd.climateIceFraction != null ? fd.climateIceFraction[i] : 0f);
                     _nvClimate = Buffer(c, 16);
                 }
+                // phase B: lakes, and dry basins below sea level, from the stored hydrology
+                _nvWater?.Release(); _nvWater = null;
+                if (fd != null && fd.header.hasHydrology && fd.hydroDepression.Length == n)
+                {
+                    var hb = new float[n];
+                    for (int i = 0; i < n; i++) hb[i] = v2.vertBase[i].w;
+                    var codes = Detail.Hydrology.WaterCodes(fd, v2.tri, hb, fd.header.hydroSeaLevelKm);
+                    var w = new float[n + 1];
+                    System.Array.Copy(codes, w, n);
+                    w[n] = Detail.Hydrology.LandCode;
+                    _nvWater = Buffer(w, 4);
+                }
             }
         }
 
@@ -979,7 +992,7 @@ namespace PlanetGen.Surface
         }
 
         ComputeBuffer _evSegA, _evSegB, _evTriStart, _evTriSeg, _evDummy4, _evDummy16;
-        ComputeBuffer _evVertBase, _evBaseGrad, _evTri, _evTriNb, _nvColor, _nvClimate;
+        ComputeBuffer _evVertBase, _evBaseGrad, _evTri, _evTriNb, _nvColor, _nvClimate, _nvWater;
         [System.NonSerialized] Detail.TerrainDescriptors _nvClimateSrc;
         [System.NonSerialized] Detail.ElevationInputs _evInputs;
 
@@ -997,6 +1010,7 @@ namespace PlanetGen.Surface
             _evSegA = _evSegB = _evTriStart = _evTriSeg = null; _evInputs = null;
             _evVertBase = _evBaseGrad = _evTri = _evTriNb = _nvColor = null;
             _nvClimate?.Release(); _nvClimate = null; _nvClimateSrc = null;
+            _nvWater?.Release(); _nvWater = null;
         }
 
         void BindFeatureBuffers(Material mat)
@@ -1016,6 +1030,7 @@ namespace PlanetGen.Surface
             mat.SetBuffer(EvTriNbId, tris ? _evTriNb : _evDummy4);
             mat.SetBuffer(NvColorId, tris && _nvColor != null ? _nvColor : _evDummy4);
             mat.SetBuffer(NvClimateId, on && _nvClimate != null ? _nvClimate : _evDummy16);
+            mat.SetBuffer(NvWaterId, on && _nvWater != null ? _nvWater : _evDummy4);
         }
 
         void DestroyView()
@@ -1087,6 +1102,8 @@ namespace PlanetGen.Surface
             mat.SetFloat(CoverId, natural && _nvClimate != null && _matV2 ? surfaceCover : 0f);
             // contract 0.7.0: the climate's own sea ice is in the buffer's ice channel on ocean vertices
             mat.SetFloat(SeaIceStoredId, FinalDetail != null && FinalDetail.header.hasSeaSurface ? 1f : 0f);
+            // hydrology phase B: per-triangle water level (lakes; no sea in dry basins below sea level)
+            mat.SetFloat(LakesId, _nvWater != null && _matV2 && _evTri != null ? 1f : 0f);
             mat.SetFloat(ShelfTintId, natural ? shelfWaterTint : 0f);
             mat.SetFloat(CrackFreqId, _matPhysRadiusKm / Mathf.Max(magmaCrackCellKm, 1f));
             mat.SetFloat(MagmaDetailId, magmaDetail);

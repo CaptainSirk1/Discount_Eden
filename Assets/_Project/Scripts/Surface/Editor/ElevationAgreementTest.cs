@@ -211,6 +211,30 @@ namespace PlanetGen.Surface.EditorTools
                                   $"CPU reached {tw} at weights {ww}); differs from the linear base by up to {maxLin:0.00} km.");
                 }
                 double sea = env.SeaLevelKm;
+                // hydrology phase B: each point's water level (the sea, a lake's level, or none in a dry basin), from the
+                // triangle the view reads it in (version 3: the warped base's triangle)
+                var level = new double[count]; int lakePts = 0, dryPts = 0;
+                float[] codes = null;
+                if (env.FinalDetail != null && env.FinalDetail.header.hasHydrology)
+                {
+                    var hb = new float[I.VertexCount];
+                    for (int v = 0; v < hb.Length; v++) hb[v] = I.vertBase[v].w;
+                    codes = Detail.Hydrology.WaterCodes(env.FinalDetail, I.tri, hb, env.FinalDetail.header.hydroSeaLevelKm);
+                }
+                for (int i = 0; i < count; i++)
+                {
+                    level[i] = sea;
+                    if (codes == null) continue;
+                    int t = (int)tri[i];
+                    // hydrology exists from terrain version 4: always the warped base's triangle and weights
+                    ElevationV3.BaseKm(dir[i], t, I, (float)fn.RadiusKm, out t, out float3 bw);
+                    float ca = codes[I.tri[3 * t]], cb = codes[I.tri[3 * t + 1]], cc = codes[I.tri[3 * t + 2]];
+                    level[i] = Detail.Hydrology.WaterLevelKm(ca, cb, cc, bw, (float)sea);
+                    if (level[i] <= 0.5 * Detail.Hydrology.DryCode) dryPts++;
+                    else if (Detail.Hydrology.IsLake(ca) || Detail.Hydrology.IsLake(cb) || Detail.Hydrology.IsLake(cc)) lakePts++;
+                }
+                if (codes != null)
+                    sb.AppendLine($"Water level (hydrology phase B): {lakePts} points in lake triangles, {dryPts} in dry-basin triangles.");
                 sb.AppendLine("octaves | GPU vs CPU: max / rms (m) | land/water differences");
                 foreach (int oct in new[] { viewOctaves, 12, 16 })
                 {
@@ -224,7 +248,7 @@ namespace PlanetGen.Surface.EditorTools
                         double g = baseKm[i] + gpu[i];
                         double dG = math.abs(g - cpu) * 1000.0;
                         maxG = math.max(maxG, dG); sumG += dG * dG;
-                        if (!float.IsNaN(env.SeaLevelKm) && (cpu < sea) != (g < sea)) flips++;
+                        if (!float.IsNaN(env.SeaLevelKm) && (cpu < level[i]) != (g < level[i])) flips++;
                     }
                     sb.AppendLine($"{oct,7} | {maxG:G3} / {math.sqrt(sumG / count):G3} | {flips}");
                 }
