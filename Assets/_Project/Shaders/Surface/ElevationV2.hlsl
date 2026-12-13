@@ -162,14 +162,15 @@ float EV_DetailKm(float3 pf, float4 g0, float4 g1, int octaves, float detailReli
 // Height above the interpolated base, km (ElevationV2.HeightAboveBaseKm). p = unit direction, pf = p × frequency;
 // oc = (ridge age Myr, ocean fraction, ridge rate mm/yr, 0). Footprints: noise in lattice units, profiles in km.
 float EV_HeightAboveBaseKm(float3 p, float3 pf, float4 g0, float4 g1, float4 oc, uint tri, int octaves,
-                           float detailReliefKm, float radiusKm, float noiseFootprint, float profileFootprintKm)
+                           float detailReliefKm, float radiusKm, float noiseFootprint, float profileFootprintKm,
+                           float grainScale = 1.0)
 {
     float ridgeKm, ridgeRate;
     float prof = EV_ProfilesKm(p, tri, radiusKm, profileFootprintKm, ridgeKm, ridgeRate);
     float ocean = saturate(oc.y);
     float axis = 1.0 - smoothstep(150.0, 250.0, ridgeKm);
     float corr = axis * ocean * (EV_AgeDepth(EV_RidgeAge(ridgeKm, ridgeRate)) - EV_AgeDepth(oc.x));
-    float cont = (1.0 - ocean) * EV_DetailKm(pf, g0, g1, octaves, detailReliefKm, noiseFootprint);
+    float cont = (1.0 - ocean) * grainScale * EV_DetailKm(pf, g0, g1, octaves, detailReliefKm, noiseFootprint);
     return prof + corr + cont;
 }
 
@@ -237,6 +238,216 @@ float3 EV3_SmoothGradient(uint triW, float3 w)
 {
     return w.x * _EvBaseGrad[_EvTri[triW * 3]].xyz + w.y * _EvBaseGrad[_EvTri[triW * 3 + 1]].xyz
          + w.z * _EvBaseGrad[_EvTri[triW * 3 + 2]].xyz;
+}
+
+
+// ---- version 6: relief by terrain style (ElevationV6 in ElevationFunction.cs; identical, float)
+#define EV6_RIDGED_REPLACE 0.8
+#define EV6_RIDGED_SCALE 0.0
+#define EV6_GRAIN_SCALE 0.3
+#define EV6_RIDGED_GAIN 0.55
+#define EV6_RIDGED_WAVELENGTH 250.0
+#define EV6_GULLY_WAVELENGTH 60.0
+#define EV6_GULLY_AMP 0.6
+#define EV6_GULLY_GAIN 0.5
+#define EV6_GULLY_SLOPE_REF 0.005
+#define EV6_GULLY_FLOOR 0.0
+#define EV6_GULLY_MIN_RELIEF 0.3
+#define EV6_GULLY_JITTER 0.8
+#define EV6_GULLY_MAX_OCTAVES 5
+#define EV6_GULLY_SHARPNESS 2.0
+#define EV6_GULLY_FEEDBACK 0.0
+#define EV6_RIDGED_SALT 70u
+#define EV6_GULLY_SALT 90u
+#define EV6_PI 3.14159265
+StructuredBuffer<float4> _EvChanA, _EvChanB, _EvChanC;   // version 6 valley pieces (ElevationInputs.chan*)
+StructuredBuffer<float2> _EvChanW;
+StructuredBuffer<int> _EvChanStart, _EvChanList;
+StructuredBuffer<float4> _EvStyle;   // per vertex: (ridged, dissection, 0, 0)
+
+// Version 6 base: Clough–Tocher (C1) surface of the vertex heights and gradients (ElevationV6.CloughTocher).
+float EV6_EdgeMid(float4 pi, float4 pj, float3 gi, float3 gj, float3 cen)
+{
+    float3 e = pj.xyz - pi.xyz, m = cen - pi.xyz;
+    float dv = -dot(m, e) / dot(e, e), du = -dv - 1.0;
+    float3 n = m + dv * e;
+    float eij = pi.w + dot(gi, e) / 3.0, eji = pj.w - dot(gj, e) / 3.0;
+    return (dot(gi, n) + dot(gj, n)) / 6.0 - du * eij - dv * eji;
+}
+
+float EV6_CloughTocher(float3 w, float4 a, float4 b, float4 c, float3 ga, float3 gb, float3 gc, out float3 grad)
+{
+    float3 cen = (a.xyz + b.xyz + c.xyz) / 3.0;
+    float eab = EV6_EdgeMid(a, b, ga, gb, cen), ebc = EV6_EdgeMid(b, c, gb, gc, cen), eca = EV6_EdgeMid(c, a, gc, ga, cen);
+    float ia = a.w + dot(ga, cen - a.xyz) / 3.0, ib = b.w + dot(gb, cen - b.xyz) / 3.0, ic = c.w + dot(gc, cen - c.xyz) / 3.0;
+    float ca = (ia + eab + eca) / 3.0, cb = (ib + ebc + eab) / 3.0, cc = (ic + eca + ebc) / 3.0;
+    float cv = (ca + cb + cc) / 3.0;
+    float4 P, Q; float3 gp, gq; float ip, iq, cp, cq, e, wi, wj, wk;
+    if (w.z <= w.x && w.z <= w.y) { P = a; Q = b; gp = ga; gq = gb; ip = ia; iq = ib; cp = ca; cq = cb; e = eab; wi = w.x; wj = w.y; wk = w.z; }
+    else if (w.x <= w.y) { P = b; Q = c; gp = gb; gq = gc; ip = ib; iq = ic; cp = cb; cq = cc; e = ebc; wi = w.y; wj = w.z; wk = w.x; }
+    else { P = c; Q = a; gp = gc; gq = ga; ip = ic; iq = ia; cp = cc; cq = ca; e = eca; wi = w.z; wj = w.x; wk = w.y; }
+    float u = wi - wk, v = wj - wk, s = 3.0 * wk;
+    float3 pq = Q.xyz - P.xyz;
+    float epq = P.w + dot(gp, pq) / 3.0, eqp = Q.w - dot(gq, pq) / 3.0;
+    float f = u * u * u * P.w + v * v * v * Q.w + s * s * s * cv
+              + 3.0 * u * u * v * epq + 3.0 * u * v * v * eqp + 3.0 * u * u * s * ip + 3.0 * v * v * s * iq
+              + 3.0 * u * s * s * cp + 3.0 * v * s * s * cq + 6.0 * u * v * s * e;
+    float fu = 3.0 * u * u * P.w + 6.0 * u * v * epq + 3.0 * v * v * eqp + 6.0 * u * s * ip + 3.0 * s * s * cp + 6.0 * v * s * e;
+    float fv = 3.0 * v * v * Q.w + 3.0 * u * u * epq + 6.0 * u * v * eqp + 6.0 * v * s * iq + 3.0 * s * s * cq + 6.0 * u * s * e;
+    float fs = 3.0 * s * s * cv + 3.0 * u * u * ip + 3.0 * v * v * iq + 6.0 * u * s * cp + 6.0 * v * s * cq + 6.0 * u * v * e;
+    float3 e1 = pq, e2 = cen - P.xyz;
+    float g11 = dot(e1, e1), g12 = dot(e1, e2), g22 = dot(e2, e2);
+    float r1 = fv - fu, r2 = fs - fu, det = g11 * g22 - g12 * g12;
+    float al = (r1 * g22 - r2 * g12) / det, be = (r2 * g11 - r1 * g12) / det;
+    grad = al * e1 + be * e2;
+    return f;
+}
+
+float EV6_BaseKm(float3 p, uint t, float radiusKm, out uint triW, out float3 w, out float3 grad, out float3 q)
+{
+    q = EV3_Warp(p, radiusKm);
+    triW = EV3_Locate(q, t, w);
+    int ia = _EvTri[triW * 3], ib = _EvTri[triW * 3 + 1], ic = _EvTri[triW * 3 + 2];
+    return EV6_CloughTocher(w, _EvVertBase[ia], _EvVertBase[ib], _EvVertBase[ic],
+                            _EvBaseGrad[ia].xyz, _EvBaseGrad[ib].xyz, _EvBaseGrad[ic].xyz, grad);
+}
+
+#define EV6_VALLEY_RIDGE_SOFTNESS 0.5
+
+// ElevationV6.CombineValley: a maximum, smoothed where the two valleys slope against each other
+void EV6_CombineValley(inout float best, inout float3 bestGrad, float c, float3 g)
+{
+    if (best <= 0.0) { best = c; bestGrad = g; return; }
+    float la = length(bestGrad), lb = length(g);
+    float opp = (la > 1e-12 && lb > 1e-12) ? saturate(-dot(bestGrad, g) / (la * lb)) : 0.0;
+    float k = EV6_VALLEY_RIDGE_SOFTNESS * min(best, c) * opp;
+    if (k <= 1e-7) { if (c > best) { best = c; bestGrad = g; } return; }
+    float h = saturate(0.5 + 0.5 * (c - best) / k);
+    best = lerp(best, c, h) + k * h * (1.0 - h);
+    bestGrad = lerp(bestGrad, g, h);
+}
+
+// Valleys along the drainage (ElevationV6.ValleyKm): the pieces near q combined, and the gradient of −depth.
+float EV6_ValleyKm(float3 q, uint tw, float radiusKm, out float3 grad)
+{
+    grad = 0.0;
+    float best = 0.0;
+    int k1 = _EvChanStart[tw + 1];
+    for (int k = _EvChanStart[tw]; k < k1; k++)
+    {
+        int c = _EvChanList[k];
+        float4 A = _EvChanA[c], C = _EvChanC[c], B4 = _EvChanB[c]; float3 Bc = B4.xyz; float2 W = _EvChanW[c];
+        float dMin = 1e9, tMin = 0.0; float3 cl = q;
+        float3 prev = A.xyz;
+        [unroll] for (int i = 1; i <= 3; i++)
+        {
+            float t1 = i / 3.0, u1 = 1.0 - t1;
+            float3 nxt = u1 * u1 * A.xyz + 2.0 * t1 * u1 * Bc + t1 * t1 * C.xyz;
+            float3 seg = nxt - prev;
+            float sp = saturate(dot(q - prev, seg) / max(dot(seg, seg), 1e-20));
+            float3 x = prev + sp * seg;
+            float dd = distance(q, x);
+            if (dd < dMin) { dMin = dd; tMin = (i - 1 + sp) / 3.0; cl = x; }
+            prev = nxt;
+        }
+        float depth = lerp(A.w, C.w, tMin), wu = lerp(W.x, W.y, tMin) / radiusKm;
+        float xr = dMin / max(wu, 1e-9);
+        if (xr >= 1.0) continue;
+        float fl = B4.w, x = saturate((xr - fl) / (1.0 - fl));
+        float carve = depth * (1.0 - x * x * (3.0 - 2.0 * x));
+        if (carve <= 1e-7) continue;
+        float3 dir = q - cl; dir -= q * dot(dir, q);
+        float dl = length(dir);
+        float3 g = dl > 1e-12 ? depth * 6.0 * x * (1.0 - x) / ((1.0 - fl) * wu) * (dir / dl) : 0.0;
+        EV6_CombineValley(best, grad, carve, g);
+    }
+    return best;
+}
+
+void EV6_StyleAt(uint tw, float3 w, out float4 st, out float3 grad)
+{
+    int a = _EvTri[tw * 3], b = _EvTri[tw * 3 + 1], c = _EvTri[tw * 3 + 2];
+    st = w.x * _EvStyle[a] + w.y * _EvStyle[b] + w.z * _EvStyle[c];
+    grad = w.x * _EvBaseGrad[a].xyz + w.y * _EvBaseGrad[b].xyz + w.z * _EvBaseGrad[c].xyz;
+}
+
+// footprint: pixel size in base-lattice units (as SD_FbmAdditive)
+float EV6_Ridged(float3 p, int octaves, float footprint)
+{
+    float sum = 0.0, amp = 1.0, f = 1.0, wgt = 1.0;
+    [loop] for (int o = 0; o < octaves; o++)
+    {
+        float fw = saturate(2.0 - 4.0 * footprint * f);
+        float n = SD_Value(p * f, SD_SALT + EV6_RIDGED_SALT + (uint)o);
+        float r = (1.0 - abs(n)) * (1.0 - abs(n));
+        sum += fw * amp * (2.0 * r - 1.0) * wgt;
+        wgt = saturate(1.5 * r);
+        amp *= EV6_RIDGED_GAIN; f *= 2.0;
+    }
+    return sum / SD_ADDITIVE_NORM;
+}
+
+int EV6_FinerOctaves(float startKm, int octaves, float detailWavelengthKm, int maxOct)
+{
+    float finest = detailWavelengthKm / pow(2.0, max(octaves - 1, 0));
+    int k = 0;
+    float wl = startKm;
+    [loop] for (; k < maxOct && wl >= finest * 0.999; wl *= 0.5) k++;
+    return k;
+}
+
+// footprint: pixel size on the unit sphere (0: none)
+float EV6_Gullies(float3 p, float3 gradKm, float amp, int octaves, float detailWavelengthKm, float radiusKm, float footprint)
+{
+    int n = EV6_FinerOctaves(EV6_GULLY_WAVELENGTH, octaves, detailWavelengthKm, EV6_GULLY_MAX_OCTAVES);
+    float h = 0.0; float3 g = gradKm;
+    float fq = radiusKm / EV6_GULLY_WAVELENGTH;
+    [loop] for (int o = 0; o < n; o++)
+    {
+        float fade = footprint > 0.0 ? saturate(1.5 - 4.0 * footprint * fq) : 1.0;
+        float3 gt = g - p * dot(g, p);
+        float gl = length(gt);
+        float strength = smoothstep(0.0, 1.0, EV6_GULLY_FLOOR + gl / radiusKm / EV6_GULLY_SLOPE_REF) * fade;
+        [branch] if (strength > 1e-3)
+        {
+            float3 side = cross(p, gt / gl);   // same formula as Unity.Mathematics' cross
+            float3 q = p * fq;
+            float3 c0 = floor(q - 0.5);
+            float sum = 0.0, wsum = 0.0; float3 dsum = 0.0;
+            [unroll] for (int k = 0; k < 8; k++)
+            {
+                float3 cell = c0 + float3(k & 1, (k >> 1) & 1, (k >> 2) & 1);
+                uint3 hsh = SD_Pcg3d(asuint(int3(cell)) + (SD_SALT + EV6_GULLY_SALT + (uint)o));
+                float3 pt = cell + 0.5 + EV6_GULLY_JITTER * (float3(hsh >> 8) * (1.0 / 16777216.0) - 0.5);
+                float3 d = q - pt;
+                float w = exp(-EV6_GULLY_SHARPNESS * dot(d, d));
+                float ph = dot(d, side) * (2.0 * EV6_PI);
+                sum += w * cos(ph); dsum -= w * sin(ph) * (2.0 * EV6_PI) * side; wsum += w;
+            }
+            if (wsum > 1e-6)
+            {
+                float a = amp * strength;
+                h += a * sum / wsum;
+                g += EV6_GULLY_FEEDBACK * a * fq * dsum / wsum;
+            }
+        }
+        amp *= EV6_GULLY_GAIN; fq *= 2.0;
+    }
+    return h;
+}
+
+float EV6_ExtraKm(float3 p, float3 pf, float reliefAmp, float4 st, float3 grad, int octaves, float detailReliefKm,
+                  float detailWavelengthKm, float radiusKm, float noiseFootprint, float sphereFootprint)
+{
+    float A = reliefAmp * (detailReliefKm / EV_REFERENCE_RELIEF);
+    float h = 0.0;
+    float rf = radiusKm / EV6_RIDGED_WAVELENGTH;
+    [branch] if (st.x > 1e-3)
+        h += A * st.x * EV6_RIDGED_SCALE * EV6_Ridged(p * rf, EV6_FinerOctaves(EV6_RIDGED_WAVELENGTH, octaves, detailWavelengthKm, 16),
+                                                      sphereFootprint * rf);
+    [branch] if (st.y > 1e-3)
+        h += EV6_Gullies(p, grad, max(A, EV6_GULLY_MIN_RELIEF) * st.y * EV6_GULLY_AMP, octaves, detailWavelengthKm, radiusKm, sphereFootprint);
+    return h;
 }
 
 #endif

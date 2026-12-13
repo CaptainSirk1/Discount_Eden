@@ -21,8 +21,14 @@ next, and practical notes.
   | overrideEquilibrium / equilibriumSurfaceTemperatureC | off / 15 | on / 14 |
   | eccentricity | 0.0167 | 0 |
 
-- **Elevation function version 5** is current: erosion clock fixed, long-wavelength erosion, continental thermal
-  offset, sediment infill of closed basins limited by aridity (FINAL_DETAIL_PASS.md §4.3).
+- **Elevation function version 6** is current (FINAL_DETAIL_PASS.md §4.5): a C1 Clough–Tocher base of Taubin-smoothed
+  vertex heights (no triangle facets), valleys along the stored drainage (the drawn terrain depends on hydrology,
+  approved), and slope-aligned gullies; style picked by the user from render sweeps, compared to Earth with
+  `TerrainCompare` (§4.4). Version 5 underneath: erosion clock fixed,
+  long-wavelength erosion, continental thermal offset, sediment infill of closed basins limited by aridity (§4.3).
+  Saved worlds keep the version they were finalised with; the showcase save is still version 5.
+- **Next climate step (agreed):** run the moisture and rain step after the ocean pass, so rain sees the cooler seas
+  from upwelling (the monsoon waits on it).
 - **Hydrology phase A** built (§6.3): fixed drainage, depressions, lakes, contract 0.6.0.
 - **Formation climate, 2026-12-13** (§5.1.2–5.1.6): deep ocean layer, spin-dependent transport, separate sea surface
   temperature and sea ice (stored, contract 0.7.0), wind-driven gyres (`OceanGyres.cs`), salinity and thermohaline

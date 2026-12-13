@@ -197,6 +197,7 @@ namespace PlanetGen.Surface.EditorTools
                         bufs[1].GetData(gpu);
                     }
                     finally { foreach (var b in v3) b.Release(); }
+                    if (terrain.version >= 6) sb.Append(RunV6Extra(cs, fn, I, bufs, dir, tri, count, freq, terrain));
                     double maxB = 0, maxLin = 0; int worst = 0;
                     for (int i = 0; i < count; i++)
                     {
@@ -235,7 +236,9 @@ namespace PlanetGen.Surface.EditorTools
                 }
                 if (codes != null)
                     sb.AppendLine($"Water level (hydrology phase B): {lakePts} points in lake triangles, {dryPts} in dry-basin triangles.");
-                sb.AppendLine("octaves | GPU vs CPU: max / rms (m) | land/water differences");
+                if (terrain.version < 6) sb.AppendLine("octaves | GPU vs CPU: max / rms (m) | land/water differences");
+                // version 6 is checked whole by RunV6Extra (the EvalV2 kernel has no ridged or gully terms)
+                if (terrain.version < 6)
                 foreach (int oct in new[] { viewOctaves, 12, 16 })
                 {
                     cs.SetInt("_Octaves", oct);
@@ -265,6 +268,129 @@ namespace PlanetGen.Surface.EditorTools
             }
             finally { foreach (var b in bufs) b.Release(); }
             return sb.ToString();
+        }
+
+        /// <summary>Version 6: the whole height (smooth base, grain detail with the ridged share removed, ridged and
+        /// gully terms) on the GPU (EvalV6, no footprint fade) vs the CPU ElevationKm, per octave count.</summary>
+        static string RunV6Extra(ComputeShader cs, ElevationFunction fn, Detail.ElevationInputs I, ComputeBuffer[] bufs,
+                                 float3[] dir, uint[] tri, int count, float freq, TerrainSettings terrain)
+        {
+            var sb = new StringBuilder();
+            int k = cs.FindKernel("EvalV6");
+            var extra = new[] { new ComputeBuffer(I.vertBase.Length, 16), new ComputeBuffer(I.baseGrad.Length, 16),
+                                new ComputeBuffer(I.tri.Length, 4), new ComputeBuffer(I.triNb.Length, 4),
+                                new ComputeBuffer(I.style.Length, 16),
+                                new ComputeBuffer(math.max(I.chanA.Length, 1), 16), new ComputeBuffer(math.max(I.chanB.Length, 1), 16),
+                                new ComputeBuffer(math.max(I.chanC.Length, 1), 16), new ComputeBuffer(math.max(I.chanW.Length, 1), 8),
+                                new ComputeBuffer(I.chanStart.Length, 4), new ComputeBuffer(math.max(I.chanList.Length, 1), 4) };
+            try
+            {
+                extra[0].SetData(I.vertBase); extra[1].SetData(I.baseGrad); extra[2].SetData(I.tri); extra[3].SetData(I.triNb);
+                extra[4].SetData(I.style);
+                if (I.chanA.Length > 0) { extra[5].SetData(I.chanA); extra[6].SetData(I.chanB); extra[7].SetData(I.chanC); extra[8].SetData(I.chanW); }
+                extra[9].SetData(I.chanStart);
+                if (I.chanList.Length > 0) extra[10].SetData(I.chanList);
+                cs.SetBuffer(k, "_EvChanA", extra[5]); cs.SetBuffer(k, "_EvChanB", extra[6]); cs.SetBuffer(k, "_EvChanC", extra[7]);
+                cs.SetBuffer(k, "_EvChanW", extra[8]); cs.SetBuffer(k, "_EvChanStart", extra[9]); cs.SetBuffer(k, "_EvChanList", extra[10]);
+                sb.AppendLine($"Valleys: {I.chanA.Length} pieces, {I.chanList.Length / (double)math.max(I.chanStart.Length - 1, 1):0.0} per triangle on average.");
+                cs.SetBuffer(k, "_EvVertBase", extra[0]); cs.SetBuffer(k, "_EvBaseGrad", extra[1]);
+                cs.SetBuffer(k, "_EvTri", extra[2]); cs.SetBuffer(k, "_EvTriNb", extra[3]); cs.SetBuffer(k, "_EvStyle", extra[4]);
+                cs.SetBuffer(k, "_Points", bufs[0]); cs.SetBuffer(k, "_Out", bufs[1]); cs.SetBuffer(k, "_Tri", bufs[2]);
+                cs.SetBuffer(k, "_G0", bufs[3]); cs.SetBuffer(k, "_G1", bufs[4]); cs.SetBuffer(k, "_Oc", bufs[9]);
+                cs.SetBuffer(k, "_EvSegA", bufs[5]); cs.SetBuffer(k, "_EvSegB", bufs[6]);
+                cs.SetBuffer(k, "_EvTriStart", bufs[7]); cs.SetBuffer(k, "_EvTriSeg", bufs[8]);
+                var gpu = new float[count];
+                sb.AppendLine("Version 6 total height (ridged and gully terms), GPU vs CPU: octaves | max / rms (m) | land/water vs sea level");
+                double sea = UnityEngine.Object.FindAnyObjectByType<PlanetEnvironment>().SeaLevelKm;
+                foreach (int oct in new[] { 9, 12, 16 })
+                {
+                    cs.SetInt("_Octaves", oct);
+                    cs.Dispatch(k, (count + 63) / 64, 1, 1);
+                    bufs[1].GetData(gpu);
+                    double maxG = 0, sumG = 0; int flips = 0;
+                    for (int i = 0; i < count; i++)
+                    {
+                        double cpu = fn.ElevationKm((double3)dir[i], oct);
+                        double dG = math.abs(gpu[i] - cpu) * 1000.0;
+                        maxG = math.max(maxG, dG); sumG += dG * dG;
+                        if ((cpu < sea) != (gpu[i] < sea)) flips++;
+                    }
+                    sb.AppendLine($"{oct,7} | {maxG:G3} / {math.sqrt(sumG / count):G3} | {flips}");
+                }
+            }
+            finally { foreach (var b in extra) b.Release(); }
+            return sb.ToString();
+        }
+
+        /// <summary>Version 6 base continuity: across random triangle edges, the value and the derivative across the
+        /// edge evaluated from each side's own Clough–Tocher patch; and the value at the vertices.</summary>
+        public static string CloughTocherCheck(int edges = 2000)
+        {
+            var env = Object.FindAnyObjectByType<PlanetEnvironment>();
+            var I = env.ElevationInputs;
+            var T = I.tri; var V = I.vertBase; var G = I.baseGrad;
+            var rng = new System.Random(3);
+            int ntri = T.Length / 3, n = 0;
+            double maxVal = 0, maxJump = 0, sumJump = 0, sumD = 0, maxVert = 0, maxTan = 0;
+            float Eval(float3 pt, int t)
+            {
+                float4 a = V[T[t * 3]], b = V[T[t * 3 + 1]], c = V[T[t * 3 + 2]];
+                var w = new float3(math.dot(pt, math.cross(b.xyz, c.xyz)), math.dot(pt, math.cross(c.xyz, a.xyz)),
+                                   math.dot(pt, math.cross(a.xyz, b.xyz)));
+                w /= math.csum(w);
+                return ElevationV6.CloughTocher(w, a, b, c, G[T[t * 3]].xyz, G[T[t * 3 + 1]].xyz, G[T[t * 3 + 2]].xyz, out _);
+            }
+            for (int v = 0; v < V.Length; v++)
+                maxTan = math.max(maxTan, math.abs(math.dot(G[v].xyz, V[v].xyz)) / (math.length(G[v].xyz) + 1e-9));
+            for (int k = 0; k < edges; k++)
+            {
+                int t = rng.Next(ntri), e = rng.Next(3);
+                int ia = T[t * 3 + e], ib = T[t * 3 + (e + 1) % 3];
+                int t2 = -1;
+                for (int j = 0; j < 3; j++)
+                {
+                    int q = I.triNb[t * 3 + j]; if (q < 0) continue;
+                    int c = 0; for (int m = 0; m < 3; m++) { int vv = T[q * 3 + m]; if (vv == ia || vv == ib) c++; }
+                    if (c == 2) t2 = q;
+                }
+                if (t2 < 0) continue;
+                float3 A = V[ia].xyz, B = V[ib].xyz;
+                float3 M = math.normalize(math.lerp(A, B, (float)(0.15 + 0.7 * rng.NextDouble())));
+                float3 nrm = math.normalize(math.cross(math.cross(A, B), M));
+                const float h = 3e-4f;
+                float3 Pp = math.normalize(M + h * nrm), Pm = math.normalize(M - h * nrm);
+                double dA = (Eval(Pp, t) - Eval(Pm, t)) / (2 * h), dB = (Eval(Pp, t2) - Eval(Pm, t2)) / (2 * h);
+                maxVal = math.max(maxVal, math.abs(Eval(M, t) - Eval(M, t2)));
+                double jump = math.abs(dA - dB);
+                maxJump = math.max(maxJump, jump); sumJump += jump; sumD += math.abs(dA); n++;
+            }
+            for (int t = 0; t < math.min(ntri, 5000); t++)
+            {
+                float4 a = V[T[t * 3]], b = V[T[t * 3 + 1]], c = V[T[t * 3 + 2]];
+                float f = ElevationV6.CloughTocher(new float3(1, 0, 0), a, b, c, G[T[t * 3]].xyz, G[T[t * 3 + 1]].xyz, G[T[t * 3 + 2]].xyz, out _);
+                maxVert = math.max(maxVert, math.abs(f - a.w));
+            }
+            // inside: across the split lines (vertex to centroid), one-sided derivatives (a crease shows as a jump that
+            // doesn't shrink with the step)
+            double maxIn = 0, sumIn = 0; int nIn = 0;
+            for (int k = 0; k < edges; k++)
+            {
+                int t = rng.Next(ntri), e = rng.Next(3);
+                float3 A = V[T[t * 3]].xyz, B = V[T[t * 3 + 1]].xyz, C = V[T[t * 3 + 2]].xyz;
+                float3 cen = (A + B + C) / 3f, Pv = e == 0 ? A : e == 1 ? B : C;
+                float3 M = math.normalize(math.lerp(Pv, cen, (float)(0.2 + 0.6 * rng.NextDouble())));
+                float3 nrm = math.normalize(math.cross(math.cross(Pv, math.normalize(cen)), M));
+                const float h = 1e-4f;
+                double f0 = Eval(M, t), fp = Eval(math.normalize(M + h * nrm), t), fm = Eval(math.normalize(M - h * nrm), t);
+                double fp2 = Eval(math.normalize(M + 2 * h * nrm), t), fm2 = Eval(math.normalize(M - 2 * h * nrm), t);
+                // one-sided second-order derivatives from each side
+                double dPlus = (-3 * f0 + 4 * fp - fp2) / (2 * h), dMinus = (3 * f0 - 4 * fm + fm2) / (2 * h);
+                double j = math.abs(dPlus - dMinus); maxIn = math.max(maxIn, j); sumIn += j; nIn++;
+            }
+            string inside = $" Across the split lines inside triangles: jump mean {sumIn / nIn:G3}, max {maxIn:G3}.";
+            return inside + $"Clough-Tocher base, {n} edges: value mismatch max {maxVal * 1000:G3} m; derivative across the edge " +
+                   $"jumps mean {sumJump / n:G3}, max {maxJump:G3} km per unit (mean |derivative| {sumD / n:G3}); " +
+                   $"vertex value error max {maxVert * 1000:G3} m; gradient normal component max {maxTan:G3}.";
         }
 
         static string Fmt(double km) => km >= 1 ? $"{km:0.#} km" : km >= 0.001 ? $"{km * 1000:0.#} m" : $"{km * 1e5:0.#} cm";

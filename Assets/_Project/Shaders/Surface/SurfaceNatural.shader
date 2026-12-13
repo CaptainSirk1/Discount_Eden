@@ -219,7 +219,8 @@ Shader "PlanetGen/SurfaceNatural"
                 // the sea, lowered toward land away from the coast: inland dips below sea level stay dry
                 if (!inland) return _SeaLevel - 0.5 * (1.0 - dot(float3(a >= 5e5 && a != 2e6, b >= 5e5 && b != 2e6, c >= 5e5 && c != 2e6), w));
                 float3 isLake = float3(a > -5e5 && a < 5e5, b > -5e5 && b < 5e5, c > -5e5 && c < 5e5);
-                if (L > -5e5) L -= 0.5 * (1.0 - dot(isLake, w));
+                float o = 1.0 - dot(isLake, w);
+                if (L > -5e5) L -= 0.5 * o * o * o * o;   // level over most of the triangle (Hydrology.WaterLevelKm)
                 return sea ? max(L, _SeaLevel) : L;
             }
 
@@ -372,28 +373,24 @@ Shader "PlanetGen/SurfaceNatural"
                 // and grain-aligned detail in the planet frame (ElevationV2.hlsl).
                 float3 pd = normalize(i.dir);
                 float fwd = max(length(ddx(pd)), length(ddy(pd)));
-                float relief, detailKm;
-                [branch] if (_ElevVersion >= 2.0)
-                {
-                    detailKm = EV_HeightAboveBaseKm(pd, pd * _DetailFreq, i.fab0, i.fab1, i.oc, prim, oct, _DetailRelief,
-                                                    _EvRadiusKm, fwd * _DetailFreq, 2.0 * fwd * _EvRadiusKm);   // profiles: ~2 px filter
-                    relief = detailKm / max(_DetailRelief, 1e-3);
-                }
-                else
-                {
-                    relief = SD_FbmAdditive(mc * _DetailFreq, oct, 0u, fw * _DetailFreq);
-                    detailKm = _DetailRelief * relief;
-                }
                 // version 3: the smooth base at a warped position (ElevationV3), and the rock colour read there too,
                 // so neither shows the triangles; lighting from the gradient of base + detail
                 float baseKm = i.detail.w;
                 float4 rockIn = i.albedo;
                 float3 nIn = n;
                 uint covT = prim; float3 covW = float3(1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0);   // where the climate is read
+                float3 ctGrad = 0.0;   // version 6: the Clough–Tocher base's own gradient (lighting and gullies)
                 [branch] if (_ElevVersion >= 3.0)
                 {
                     uint tw; float3 ww;
-                    baseKm = EV3_BaseKm(pd, prim, _EvRadiusKm, tw, ww);
+                    [branch] if (_ElevVersion >= 6.0)
+                    {
+                        float3 qw, vGrad;
+                        baseKm = EV6_BaseKm(pd, prim, _EvRadiusKm, tw, ww, ctGrad, qw);
+                        baseKm -= EV6_ValleyKm(qw, tw, _EvRadiusKm, vGrad);   // valleys along the drainage
+                        ctGrad += vGrad;
+                    }
+                    else baseKm = EV3_BaseKm(pd, prim, _EvRadiusKm, tw, ww);
                     covT = tw; covW = ww;
                     uint ca = _NvColor[_EvTri[tw * 3]], cb = _NvColor[_EvTri[tw * 3 + 1]], cc = _NvColor[_EvTri[tw * 3 + 2]];
                     float4 col = ww.x * float4(ca & 255u, (ca >> 8) & 255u, (ca >> 16) & 255u, ca >> 24)
@@ -404,10 +401,29 @@ Shader "PlanetGen/SurfaceNatural"
                     rockIn.rgb = GammaToLinearSpace(rockIn.rgb);
                     #endif
                     // smooth relief normal: the blended vertex gradients, exaggerated as the vertex normals are
-                    float3 g = EV3_SmoothGradient(tw, ww);
+                    float3 g = _ElevVersion >= 6.0 ? ctGrad : EV3_SmoothGradient(tw, ww);
                     float3 gw = mul((float3x3)unity_ObjectToWorld, g);
                     gw -= s * dot(gw, s);
                     nIn = normalize(s - gw * _BaseSlopeScale);
+                }
+                float relief, detailKm;
+                [branch] if (_ElevVersion >= 2.0)
+                {
+                    // version 6: the terrain style's ridged share replaces part of the grain; gullies down the slope
+                    float4 st6 = 0.0; float3 grad6 = 0.0;
+                    [branch] if (_ElevVersion >= 6.0) { EV6_StyleAt(covT, covW, st6, grad6); grad6 = ctGrad; }
+                    detailKm = EV_HeightAboveBaseKm(pd, pd * _DetailFreq, i.fab0, i.fab1, i.oc, prim, oct, _DetailRelief,
+                                                    _EvRadiusKm, fwd * _DetailFreq, 2.0 * fwd * _EvRadiusKm,   // profiles: ~2 px filter
+                                                    _ElevVersion >= 6.0 ? EV6_GRAIN_SCALE * (1.0 - EV6_RIDGED_REPLACE * st6.x) : 1.0);
+                    [branch] if (_ElevVersion >= 6.0)
+                        detailKm += (1.0 - saturate(i.oc.y)) * EV6_ExtraKm(pd, pd * _DetailFreq, i.fab0.w, st6, grad6, oct,
+                                        _DetailRelief, _EvRadiusKm / max(_DetailFreq, 1e-6), _EvRadiusKm, fwd * _DetailFreq, fwd);
+                    relief = detailKm / max(_DetailRelief, 1e-3);
+                }
+                else
+                {
+                    relief = SD_FbmAdditive(mc * _DetailFreq, oct, 0u, fw * _DetailFreq);
+                    detailKm = _DetailRelief * relief;
                 }
                 float hKm = baseKm + detailKm;
                 [branch] if (_Measured > 0.5)
@@ -440,7 +456,12 @@ Shader "PlanetGen/SurfaceNatural"
                 float wet = _ShowWater * saturate(0.5 + dKm / max(fwidth(hKm), 1e-5));
 
                 // ---- land: albedo texture and bump
-                float tex = SD_Fbm(mc * (_DetailFreq * 4.0), 3, 101u, fw * _DetailFreq * 4.0);
+                // in the crust's material coordinates while it moves; a final planet's crust no longer moves, and its
+                // material coordinates, stretched by billions of years of deformation and interpolated per triangle,
+                // draw the texture as polygon rings around the vertices: use the position instead
+                bool finalPlanet = _ElevVersion >= 2.0;
+                float3 texPos = finalPlanet ? pd : mc;
+                float tex = SD_Fbm(texPos * (_DetailFreq * 4.0), 3, 101u, (finalPlanet ? fwd : fw) * _DetailFreq * 4.0);
                 float3 rock = rockIn.rgb * exp(_DetailAlbedo * 2.0 * tex);
 
                 // ---- primordial crack pattern (chilled magma skin): glowing while hot, dark glassy seams afterwards

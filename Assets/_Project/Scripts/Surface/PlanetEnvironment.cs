@@ -605,6 +605,10 @@ namespace PlanetGen.Surface
                             EvSegAId = Shader.PropertyToID("_EvSegA"), EvSegBId = Shader.PropertyToID("_EvSegB"),
                             EvTriStartId = Shader.PropertyToID("_EvTriStart"), EvTriSegId = Shader.PropertyToID("_EvTriSeg"),
                             EvVertBaseId = Shader.PropertyToID("_EvVertBase"), EvBaseGradId = Shader.PropertyToID("_EvBaseGrad"),
+                            EvStyleId = Shader.PropertyToID("_EvStyle"),
+                            EvChanAId = Shader.PropertyToID("_EvChanA"), EvChanBId = Shader.PropertyToID("_EvChanB"),
+                            EvChanCId = Shader.PropertyToID("_EvChanC"), EvChanWId = Shader.PropertyToID("_EvChanW"),
+                            EvChanStartId = Shader.PropertyToID("_EvChanStart"), EvChanListId = Shader.PropertyToID("_EvChanList"),
                             EvTriId = Shader.PropertyToID("_EvTri"), EvTriNbId = Shader.PropertyToID("_EvTriNb"),
                             NvColorId = Shader.PropertyToID("_NvColor"), BaseSlopeScaleId = Shader.PropertyToID("_BaseSlopeScale"),
                             DetailReliefId = Shader.PropertyToID("_DetailRelief"),
@@ -930,6 +934,11 @@ namespace PlanetGen.Surface
                 _evSegA = Buffer(v2.segA, 16); _evSegB = Buffer(v2.segB, 16);
                 _evTriStart = Buffer(v2.triStart, 4); _evTriSeg = Buffer(v2.triSeg, 4);
                 _evVertBase = Buffer(v2.vertBase, 16); _evBaseGrad = Buffer(v2.baseGrad, 16);
+                _evStyle = v2.style != null ? Buffer(v2.style, 16) : null;
+                bool ch = v2.chanList != null && v2.chanList.Length > 0;
+                _evChanA = ch ? Buffer(v2.chanA, 16) : null; _evChanB = ch ? Buffer(v2.chanB, 16) : null;
+                _evChanC = ch ? Buffer(v2.chanC, 16) : null; _evChanW = ch ? Buffer(v2.chanW, 8) : null;
+                _evChanStart = ch ? Buffer(v2.chanStart, 4) : null; _evChanList = ch ? Buffer(v2.chanList, 4) : null;
                 _evTri = Buffer(v2.tri, 4); _evTriNb = Buffer(v2.triNb, 4);
                 _evInputs = v2;
             }
@@ -1003,7 +1012,8 @@ namespace PlanetGen.Surface
         }
 
         ComputeBuffer _evSegA, _evSegB, _evTriStart, _evTriSeg, _evDummy4, _evDummy16;
-        ComputeBuffer _evVertBase, _evBaseGrad, _evTri, _evTriNb, _nvColor, _nvClimate, _nvWater, _nvSalt;
+        ComputeBuffer _evChanA, _evChanB, _evChanC, _evChanW, _evChanStart, _evChanList, _evDummy8, _evZeros;
+        ComputeBuffer _evVertBase, _evBaseGrad, _evStyle, _evTri, _evTriNb, _nvColor, _nvClimate, _nvWater, _nvSalt;
         [System.NonSerialized] Detail.TerrainDescriptors _nvClimateSrc;
         [System.NonSerialized] Detail.ElevationInputs _evInputs;
 
@@ -1017,9 +1027,11 @@ namespace PlanetGen.Surface
         void ReleaseFeatureBuffers()
         {
             _evSegA?.Release(); _evSegB?.Release(); _evTriStart?.Release(); _evTriSeg?.Release();
-            _evVertBase?.Release(); _evBaseGrad?.Release(); _evTri?.Release(); _evTriNb?.Release(); _nvColor?.Release();
+            _evChanA?.Release(); _evChanB?.Release(); _evChanC?.Release(); _evChanW?.Release(); _evChanStart?.Release(); _evChanList?.Release();
+            _evChanA = _evChanB = _evChanC = _evChanW = _evChanStart = _evChanList = null;
+            _evVertBase?.Release(); _evBaseGrad?.Release(); _evStyle?.Release(); _evTri?.Release(); _evTriNb?.Release(); _nvColor?.Release();
             _evSegA = _evSegB = _evTriStart = _evTriSeg = null; _evInputs = null;
-            _evVertBase = _evBaseGrad = _evTri = _evTriNb = _nvColor = null;
+            _evVertBase = _evBaseGrad = _evStyle = _evTri = _evTriNb = _nvColor = null;
             _nvClimate?.Release(); _nvClimate = null; _nvClimateSrc = null;
             _nvWater?.Release(); _nvWater = null; _nvSalt?.Release(); _nvSalt = null;
             SafeDestroy(_reliefTex); _reliefTex = null; _reliefSrc = null;
@@ -1038,6 +1050,15 @@ namespace PlanetGen.Surface
             bool tris = on && _evVertBase != null;
             mat.SetBuffer(EvVertBaseId, tris ? _evVertBase : _evDummy16);
             mat.SetBuffer(EvBaseGradId, tris ? _evBaseGrad : _evDummy16);
+            mat.SetBuffer(EvStyleId, tris && _evStyle != null ? _evStyle : _evDummy16);
+            // valleys: without pieces every triangle's list is empty (a zero-filled start buffer, sized by triangle count)
+            bool ch = tris && _evChanList != null;
+            int ntri = _evTri != null ? _evTri.count / 3 : 1;
+            if (!ch && (_evZeros == null || _evZeros.count != ntri + 1)) { _evZeros?.Release(); _evZeros = new ComputeBuffer(ntri + 1, 4); _evZeros.SetData(new int[ntri + 1]); }
+            _evDummy8 ??= new ComputeBuffer(1, 8);
+            mat.SetBuffer(EvChanAId, ch ? _evChanA : _evDummy16); mat.SetBuffer(EvChanBId, ch ? _evChanB : _evDummy16);
+            mat.SetBuffer(EvChanCId, ch ? _evChanC : _evDummy16); mat.SetBuffer(EvChanWId, ch ? _evChanW : _evDummy8);
+            mat.SetBuffer(EvChanStartId, ch ? _evChanStart : _evZeros); mat.SetBuffer(EvChanListId, ch ? _evChanList : _evDummy4);
             mat.SetBuffer(EvTriId, tris ? _evTri : _evDummy4);
             mat.SetBuffer(EvTriNbId, tris ? _evTriNb : _evDummy4);
             mat.SetBuffer(NvColorId, tris && _nvColor != null ? _nvColor : _evDummy4);
@@ -1100,6 +1121,7 @@ namespace PlanetGen.Surface
             if (_baseElev.IsCreated) _baseElev.Dispose();
             ReleaseFeatureBuffers();
             _evDummy4?.Release(); _evDummy16?.Release(); _evDummy4 = _evDummy16 = null;
+            _evDummy8?.Release(); _evZeros?.Release(); _evDummy8 = _evZeros = null;
         }
 
         Material GetMaterial()

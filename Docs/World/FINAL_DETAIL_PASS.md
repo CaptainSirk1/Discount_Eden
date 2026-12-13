@@ -691,6 +691,166 @@ adds nothing measurable now and has been removed.
 - **Tunables:** `ContinentalThermal.AmplitudeKm`, and `MarginErosion.LongResidual` are static fields until tuning is settled. `Surface/Editor/DrainageMetrics.cs` measures them
   from scripts.
 
+### 4.4 Terrain comparison against Earth (Experimental, 2026-12-13)
+
+`World/Editor/TerrainCompare.cs` (`TerrainCompare.Run(world, folder, octaves, versionOverride)`, from scripts, ~8 s)
+renders patches 1,600 km across at 8 km per pixel (gnomonic, hillshade ×8) from the CPU elevation function:
+- ten named Earth regions from the Earth baseline (`Docs/World/EARTH_BASELINE.md`): Himalaya, Tibet, Andes, Rockies,
+  Appalachians, Canadian Shield, Basin and Range, East African Rift, Norway coast, Sahara platform;
+- one patch per terrain style on a generated world: the land vertex at the 75th percentile of relief amplitude for
+  that style.
+
+It writes `earth.png`, `generated.png` and `stats.csv`. Per patch: height standard deviation, mean absolute height
+difference at 8, 32 and 128 km (d8, d32, d128), a roughness exponent (Hurst, log(d128/d8)/log 16), mean slope and
+land share. Output goes to `TectonicsRuns/TerrainCompare/<name>/`.
+
+Version 5 against Earth (showcase planet, seed 31415 at 2,704 Myr): generated relief was smooth domes. The roughness
+exponent was 0.87–0.95 against Earth's 0.59–0.75, and mountains had d8 0.04–0.07 km against 0.10–0.12.
+
+### 4.5 Elevation function version 6: smooth base, drainage valleys, terrain-style noise (Experimental, 2026-12-13)
+
+Three changes on top of version 5, in the order they were made: a smooth base, valleys along the stored drainage, and
+relief noise by terrain style (land only). No stored data changes: style weights and valley pieces are derived from
+the stored `terrainStyle` and hydrology when the planet loads. Older worlds keep their version. CPU `ElevationV6` in
+`ElevationFunction.cs`, GPU `EV6_*` in `ElevationV2.hlsl`, same constants. **Decided (2026-12-13, user):** the drawn
+terrain may depend on the stored hydrology (valleys).
+
+**Smooth base (replaces version 3's for version 6).** The angular look on land came from the base, not the noise.
+- Version 3 blends each vertex's gradient plane with linear weights, so the slope still jumps at every triangle edge. In
+  a hillshade of the base alone, single high vertices stand out as pyramids.
+- Version 6 draws the base as a **Clough–Tocher surface** of the vertex heights and gradients: each triangle is split at
+  its centroid into three cubic Bézier patches, with each edge's cross-derivative linear between its vertices'.
+  - It passes through every vertex height and is C1 everywhere: `ElevationAgreementTest.CloughTocherCheck` measures
+    derivative jumps of ~0.01% of the mean slope across edges and ~0.1% across the split lines (float rounding).
+  - The view lights the base from the surface's own gradient, and the gullies follow it.
+- The remaining facets were in the data: neighbouring vertices differ by kilometres, and any surface through them bends
+  sharply. So the version 6 base is **low-passed** first: 5 Taubin passes (λ 0.5, μ −0.53), which remove one-vertex
+  bumps without shrinking the broad shape. Continents and oceans are each smoothed within themselves; vertices on the
+  boundary between continental and oceanic crust (the continental slope) keep their heights.
+  - The base feeds climate, erosion and hydrology too, so all of them see the smoothed heights.
+  - On the showcase, after rerunning the detail pass: highest vertex 5.63 → 5.53 km, land vertices +0.4%, sea level
+    −0.785 → −0.802 km, lakes 27 → 35, land in closed basins 1.6% → 2.1%.
+
+**Valleys along the drainage.** The broad structure of dissected land (50–300 km) comes from the drainage network
+rather than from noise, so ranges follow basin divides.
+- Pieces (`ElevationInputs.BuildValleys`): at each land vertex v with a receiver r, one quadratic Bézier per incoming
+  leg u→v (or from v itself at a source), from the midpoint of u–v through v to the midpoint of v–r. All pieces at v
+  end on the same tangent, so tributaries merge into the stem and the stem continues into r's pieces without a kink.
+- Catchment A from the stored receivers (climate-free). Depth = s(A)·(0.03 km + 0.7·relief amplitude averaged over the
+  leg), s = 0.6 + 0.2·log10(A / 20,000 km²) clamped to 1. Half-width 60 km·(A / 20,000 km²)^0.15, at most 120 km, so
+  neighbouring valleys meet and leave ridges at the divides.
+- Depth is capped at 0.6 × the leg's height above the sea, so valleys fade out at coasts; it is zero in lake basins
+  (any depression not breached), so lake levels stay valid.
+- Per pixel: distance to each piece listed for the warped triangle (pieces whose control vertex is in its one-ring,
+  within reach; 2.8 per triangle on the showcase), each piece as three chords; profile 1 − smoothstep(distance /
+  half-width); the deepest valley wins. Its gradient joins the base's, for the gullies and the view's lighting.
+- The detail pass routes drainage on the terrain without valleys; the valleys are added once hydrology exists (on
+  Proceed's result and on load). Saved worlds from before need their detail pass rerun to get valleys from current data.
+
+**Relief noise by terrain style.**
+- **Grain detail:** version 2's grain-aligned fBm at 0.3 of its strength on land, with 80% of it removed in proportion
+  to the style's ridged weight.
+- **Ridged multifractal:** kept in the code, scale 0 (a sweep with it at 0.4–2.5 drew crests unrelated to the valleys).
+- **Gullies:** stripes aligned down the slope of base and valleys, from 60 km halving for up to 5 octaves. Each octave
+  turns with 30% of the previous octaves' own slopes, so side gullies branch off the valley sides. Cells weighted
+  exp(−2d²). Amplitude 0.6 × max(relief amplitude, 0.3 km) × dissection; strength rises with slope from 0 on flat
+  ground (reached at 0.5%), so lake floors and plains stay smooth.
+- Chosen by the user from a sweep of five render variants (c: ridged 0, grain 0.3, gullies 0.6
+  from 60 km, valley depth 0.7 of relief).
+
+**Style weights** (ridged, dissection):
+
+| Style | Ridged | Dissection |
+|---|---|---|
+| Young orogen | 1 | 1 |
+| Continental arc | 0.9 | 1 |
+| Island arc | 0.8 | 1 |
+| Strike-slip | 0.6 | 0.8 |
+| Rift | 0.5 | 0.8 |
+| Plateau | 0.3 | 0.5 |
+| Old orogen | 0.2 | 0.7 |
+| Platform | 0 | 0.5 |
+| Shield | 0 | 0.25 |
+
+**Measured (showcase, TerrainCompare, d8 km, generated / Earth):** young orogen 0.067 / 0.10–0.12, plateau 0.150 / Tibet
+0.114, continental arc 0.051 / Andes 0.120, old orogen 0.021 / Appalachians 0.028, shield 0.024 / 0.015, platform
+0.016 / Sahara 0.018, rift 0.036 / East African Rift 0.051. Mountains score lower than Earth at 8 km: the valleys
+carry their relief at 50–300 km instead (d128 young orogen 0.715 against Earth's 0.5–1.0).
+
+Tried and changed while tuning:
+- The first constants changed nothing measurable.
+- Polynomial gully cell weights and full gully feedback gave corduroy stripes and grids.
+- Gullies on flat ground (floor 0.4) cut ridges through shallow lake floors and made lowlands twice as rough as Earth's.
+- Ridged noise at 2.5 matched Earth's mountain roughness numerically, but looked a level too fine and unrelated to
+  the land's structure (user review); the valleys replaced it as the broad structure.
+- First valleys (half-width 25 km, depth 0.6 of relief × s from 0.4): median depth 71 m, drawn as scratches on flat
+  uplands rather than a ridge-and-valley landscape.
+
+**Known gaps:**
+- Valley curves follow the mesh's drainage legs (~150 km) with the base's 50 km warp; at closer LODs they will need
+  meanders and finer tributaries from the finer LOD's own routing.
+- The continental arc is still smoother than the Andes.
+- Lowland patches carry two to three times Earth's relief at 1,000 km (d128); that comes from the base (erosion and
+  tectonics), not this pass.
+
+**Checks:**
+- Agreement test (EvalV6 kernel, whole height with valleys, 100,000 points): GPU vs CPU rms 3.2 cm, max 5.1 m; no
+  land/water differences at 9, 12 or 16 octaves.
+- `CloughTocherCheck`: C1 across edges and split lines (above).
+- Detail pass on the showcase: 45.4 s (43.1 s at version 5).
+- CPU elevation ~120 µs per evaluation in the agreement test (version 5 ~90–110).
+- Rendering: about 0–2 ms more per 1080p full-planet frame; wall-clock in the Editor and noisy, not a profiler
+  measurement.
+
+#### 4.5.1 Valleys shaped by terrain, rounded ridges (Experimental, 2026-12-13)
+
+Changes after review of variant c. The user's observations: grooves too uniform and too narrow; texture cut off at the
+valley edges; a crisscross pattern up close; valleys ending short of lakes in a haze; and polygon rings on flat land.
+
+- **Polygon rings (view only, all final planets).** The land colour texture was sampled in the crust's material
+  coordinates. Billions of years of deformation distort them, and they are interpolated per triangle, so the texture
+  showed concentric polygons around the vertices. It was found by switching the layers off one at a time. A final
+  planet's crust no longer moves, so the texture now uses the position (`SurfaceNatural.shader`, `texPos`). The
+  primordial seam pattern still uses material coordinates; it is faint and only on surviving old crust.
+- **Width and floor by terrain** (`ElevationInputs.BuildValleys`):
+  - Lowland: half-width `ValleyWidthKm·(A/ref)^0.35`, from 16 km and capped at 120 km. A flat floor takes
+    `ValleyLowFloor` (0.45) of the width, giving narrow channels widening into broad floors.
+  - Mountains: at least `ValleyMountainWidthKm` (85 km). Neighbouring valleys meet, so the land is slopes and
+    ridges with V-shaped floors.
+  - Platforms: canyons, `ValleyCanyonWidthKm·(A/ref)^0.3` from 18 km, floor 0.1.
+  - Plateaus: half canyon, half mountain. As full canyons they read as scratches from orbit.
+  - The mountain share comes from style (young orogen 1, arcs 0.8–0.9, old orogen 0.7, plateau 0.8, strike-slip 0.6,
+    rift 0.5, shield 0.2), raised with relief. Relief alone missed most ranges: young-orogen relief amplitude has a
+    median of 0.5 km on the showcase.
+  - Sources start at 0.3 (lowland) to 0.7 (mountain) of the first leg's width.
+- **Variation.** Each drainage edge's width varies ±27% and its depth ±15%, keyed by a hash of the edge. That keeps
+  consecutive pieces continuous, and ridges wander and vary in height.
+- **Rounded ridges** (`ElevationV6.CombineValley` / `EV6_CombineValley`):
+  - Pieces combine by a smooth maximum (iq's polynomial) over `ValleyRidgeSoftness` (0.5) × the smaller carve.
+  - It applies only in proportion to how much the two slope against each other, so a ridge is rounded while
+    consecutive pieces of one valley still join without a bump.
+  - Its gradient is the blend of the two, used for lighting and gullies, so the gully texture no longer flips at a
+    crease.
+- **Gullies.**
+  - Feedback is 0: 0.3 turned finer octaves across coarser ones, the crisscross up close.
+  - Strength eases in with smoothstep of the slope.
+  - Footprint fade starts earlier (`1.5 − 4·footprint·fq`; gone at 3/8 period per pixel).
+- **Lakes.**
+  - A valley whose receiver is a lake runs on to the lake vertex, under the water, limited by the lake's level (a dry
+    basin's floor), so it reaches the shore.
+  - The lake surface stays level over most of a shore triangle: its drop toward outside vertices is `(1 − m)^4`
+    instead of linear (`Hydrology.WaterLevelKm` and its shader twin). The tilted level had made a wide band of very
+    shallow, see-through water, a hazy shore. This affects all lake worlds, version 5 too.
+
+**Checks:**
+- Compiles.
+- Agreement test (100,000 points): version 6 whole height GPU vs CPU rms 3.0 cm, max 4.6 m; no land/water
+  differences at 9/12/16 octaves; 6,647 valley pieces, 2.3 per triangle. CPU cost 116 µs per evaluation.
+- Renders before and after (`RenderRegions`, the three showcase regions) and the planet view at the reported spot.
+- Not rerun: the Earth roughness comparison (TerrainCompare), the detail pass timing, and erosion and drainage on the
+  saved worlds. Version 6 worlds rebuild valleys on load. Erosion was computed against the earlier valleys; small
+  difference, not measured.
+
 ## 5. Formation climate
 
 A coarse climate, computed once by Proceed to shape terrain and drainage (step 4). It is not the gameplay climate:

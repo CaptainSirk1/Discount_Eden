@@ -316,7 +316,10 @@ namespace PlanetGen.Surface.Detail
                 return seaKm - ShoreFadeKm * (1f - ((a >= 0.5f * SeaCode && a != LandCode ? w.x : 0f) + (b >= 0.5f * SeaCode && b != LandCode ? w.y : 0f)
                                                     + (c >= 0.5f * SeaCode && c != LandCode ? w.z : 0f)));
             float m = (IsLake(a) ? w.x : 0f) + (IsLake(b) ? w.y : 0f) + (IsLake(c) ? w.z : 0f);
-            if (L > 0.5f * DryCode) L -= ShoreFadeKm * (1f - m);
+            // a lake stays level over most of the triangle and drops only near the outside vertex: a tilted surface made
+            // a wide band of very shallow, see-through water (a hazy shore)
+            float o = 1f - m;
+            if (L > 0.5f * DryCode) L -= ShoreFadeKm * o * o * o * o;
             return sea ? math.max(L, seaKm) : L;
         }
 

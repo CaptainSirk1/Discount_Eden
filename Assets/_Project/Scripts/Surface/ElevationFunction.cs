@@ -60,7 +60,7 @@ namespace PlanetGen.Surface
         /// 5: erosion keeps the continents' long-wavelength shape (MarginErosion.LongWave), measures time since the last
         /// orogeny correctly (version 4 read the orogeny's date as an elapsed time), and the base adds the continents'
         /// thermal offset (ContinentalThermal; 2026-12-12).</summary>
-        public const int Version = 5;
+        public const int Version = 6;
 
         /// <summary>Most octaves the CPU function evaluates: the lattice index stays within int range for planetary
         /// frequencies, and at 1500 km × 2^-27 the finest wavelength is ~1 cm.</summary>
@@ -160,9 +160,24 @@ namespace PlanetGen.Surface
             if (Inputs == null) return BaseKm(t, w) + DetailKm(MaterialCoord(t, w), octaves);
             Interpolate(t, w, out var g0, out var g1, out var oc);
             double3 d = math.normalize(direction);
-            double baseKm = Settings.version >= 3 ? ElevationV3.BaseKm((float3)d, t, Inputs, (float)RadiusKm, out _, out _) : BaseKm(t, w);
+            int oct = math.clamp(octaves, 0, MaxOctaves);
+            int tw = t; float3 ww = (float3)w;
+            float3 grad = float3.zero, q = (float3)d;
+            double baseKm = Settings.version >= 6 ? ElevationV6.BaseKm((float3)d, t, Inputs, (float)RadiusKm, out tw, out ww, out grad, out q)
+                          : Settings.version >= 3 ? ElevationV3.BaseKm((float3)d, t, Inputs, (float)RadiusKm, out tw, out ww) : BaseKm(t, w);
+            if (Settings.version < 6)
+                return baseKm + ElevationV2.HeightAboveBaseKm((float3)d, d * _frequency, g0, g1, oc, Inputs, t,
+                           oct, Settings.detailReliefKm, (float)RadiusKm);
+            // version 6: the style's ridged share replaces part of the grain detail; gullies down the smooth base's slope
+            ElevationV6.StyleAt(Inputs, tw, ww, out float4 st, out _);
+            float land = 1f - math.saturate(oc.y);
+            // valleys along the drainage; their slope joins the base's for the gullies
+            float valley = ElevationV6.ValleyKm(q, tw, Inputs, (float)RadiusKm, out float3 vGrad);
+            baseKm -= valley; grad += vGrad;
             return baseKm + ElevationV2.HeightAboveBaseKm((float3)d, d * _frequency, g0, g1, oc, Inputs, t,
-                       math.clamp(octaves, 0, MaxOctaves), Settings.detailReliefKm, (float)RadiusKm);
+                       oct, Settings.detailReliefKm, (float)RadiusKm, ElevationV6.GrainScale * (1f - ElevationV6.RidgedReplace * st.x))
+                   + land * ElevationV6.ExtraKm((float3)d, d * _frequency, g0.w, st, grad, oct, Settings.detailReliefKm,
+                                                 Settings.detailWavelengthKm, (float)RadiusKm, 0f);
         }
 
         /// <summary>Octaves needed for detail down to <paramref name="resolutionKm"/> (finest wavelength ≈ 2 × it).</summary>
@@ -386,14 +401,14 @@ namespace PlanetGen.Surface
         /// g0, g1 = grain tensor and relief; oc = (ridge age Myr, ocean fraction, ridge rate mm/yr, 0); all interpolated.
         /// </summary>
         public static double HeightAboveBaseKm(float3 p, double3 pf, float4 g0, float4 g1, float4 oc, ElevationInputs I,
-                                               int tri, int octaves, float detailReliefKm, float radiusKm)
+                                               int tri, int octaves, float detailReliefKm, float radiusKm, float grainScale = 1f)
         {
             float prof = ProfilesKm(p, I, tri, 0f, radiusKm, out float ridgeKm, out float ridgeRate);
             float ocean = math.saturate(oc.y);
             // the per-vertex age-depth is linear across a triangle; near the axis use the exact ridge distance (the √ cusp)
             float axis = 1f - math.smoothstep(150f, 250f, ridgeKm);
             float corr = axis * ocean * (AgeDepthKm(RidgeAgeMyr(ridgeKm, ridgeRate)) - AgeDepthKm(oc.x));
-            double cont = (1f - ocean) * DetailKm(pf, g0, g1, octaves, detailReliefKm);
+            double cont = (1f - ocean) * grainScale * DetailKm(pf, g0, g1, octaves, detailReliefKm);
             return prof + corr + cont;
         }
 
@@ -423,6 +438,280 @@ namespace PlanetGen.Surface
                 n2 += w * w;
             }
             return sum / math.max(math.sqrt(n2), 0.05);
+        }
+    }
+}
+
+namespace PlanetGen.Surface
+{
+    /// <summary>
+    /// The version 6 terms of the elevation function (FINAL_DETAIL_PASS.md §4.5, Experimental): relief detail by terrain
+    /// style. Must stay identical to Shaders/Surface/ElevationV2.hlsl (EV6_*). Float except the ridged lattice position.
+    ///
+    ///   style  st = (ridged, dissection, 0, 0) per vertex from its terrain style (ElevationInputs.style), interpolated
+    ///          at the warped position like the base;
+    ///   ridged = sharp-crested multifractal (Musgrave): Σ a_o·(2·r_o − 1)·w_o, r_o = (1 − |n_o|)², w_o = r_(o−1)
+    ///          clamped (crests stay sharp, valleys smooth); replaces RidgedReplace·ridged of the grain detail;
+    ///   gullies = per octave, stripes running down the slope (cos of the distance across it to jittered points of a
+    ///          3D lattice, smooth-weighted over the 8 nearest), strength by slope; each octave's slope includes the
+    ///          previous octaves' gullies, so they branch downhill (an erosion-like pattern, no simulation). Octaves
+    ///          from GullyWavelengthKm halving, down to the detail's finest wavelength.
+    /// Land only (× (1 − ocean province)); amplitudes scale with the descriptors' relief amplitude.
+    /// </summary>
+    public static class ElevationV6
+    {
+        // tuned against Earth with TerrainCompare (FINAL_DETAIL_PASS.md §4.5); the shader has the same values as #defines
+        /// <summary>The grain detail's share on version 6 land (the valleys carry the broad structure; §4.5).</summary>
+        public const float GrainScale = 0.3f;
+        public const float RidgedReplace = 0.8f, RidgedScale = 0f, RidgedGain = 0.55f, RidgedWavelengthKm = 250f;
+        public const float GullyWavelengthKm = 60f, GullyAmp = 0.6f, GullyGain = 0.5f, GullySlopeRef = 0.005f, GullyFloor = 0f,
+                           GullyMinReliefKm = 0.3f;
+        public const float GullyJitter = 0.8f;
+        public const int GullyMaxOctaves = 5;
+        /// <summary>Cell weights exp(−GullySharpness·d²): each cell keeps its own stripe phase, so the stripes break up
+        /// instead of averaging into a regular wave. GullyFeedback: the share of the gullies' own gradient that turns
+        /// the next octaves (1 gave a grid of alternating directions; 0.3 gives side gullies on the flanks).</summary>
+        public const float GullySharpness = 2f, GullyFeedback = 0f;   // 0.3 made finer octaves cross coarser ones (a crisscross)
+        public const uint RidgedSalt = 70u, GullySalt = 90u;
+
+        /// <summary>(ridged, dissection) of a terrain style.</summary>
+        public static float4 Style(TerrainStyle t) => t switch
+        {
+            TerrainStyle.YoungOrogen => new float4(1f, 1f, 0f, 0f),
+            TerrainStyle.ContinentalArc => new float4(0.9f, 1f, 0f, 0f),
+            TerrainStyle.IslandArc => new float4(0.8f, 1f, 0f, 0f),
+            TerrainStyle.Plateau => new float4(0.3f, 0.5f, 0f, 0f),
+            TerrainStyle.Rift => new float4(0.5f, 0.8f, 0f, 0f),
+            TerrainStyle.StrikeSlip => new float4(0.6f, 0.8f, 0f, 0f),
+            TerrainStyle.OldOrogen => new float4(0.2f, 0.7f, 0f, 0f),
+            TerrainStyle.Shield => new float4(0f, 0.25f, 0f, 0f),
+            TerrainStyle.Platform => new float4(0f, 0.5f, 0f, 0f),
+            _ => new float4(0f, 0.5f, 0f, 0f),
+        };
+
+        /// <summary>Style and base gradient (km per unit of the unit sphere) at the warped position's weights.</summary>
+        // valleys along the drainage (§4.5): depth = s(A)·(ValleyBaseKm + ValleyRelief·relief amplitude), s rising with
+        // log catchment from ValleyS0 at one vertex's area (ValleyRefKm2). Half-width by terrain (ElevationInputs.BuildValleys):
+        // lowland ValleyWidthKm·(A/ref)^ValleyWidthExp (narrow channels widening downstream, flat floors of ValleyLowFloor of
+        // the width), mountains at least ValleyMountainWidthKm (valleys meet their neighbours: the land is slopes and
+        // ridges, V-shaped floors), tablelands (plateaus, platforms) ValleyCanyonWidthKm·(A/ref)^0.3 (canyons cut into flat
+        // tops). Each edge's width and depth vary by a hash (ValleyWidthNoise, ValleyDepthNoise), so ridges wander.
+        public const float ValleyRefKm2 = 2e4f, ValleyS0 = 0.35f, ValleyS1 = 0.3f, ValleyBaseKm = 0.03f, ValleyRelief = 0.7f,
+                           ValleyWidthKm = 16f, ValleyWidthExp = 0.35f, ValleyMaxWidthKm = 120f, ValleyCoast = 0.6f,
+                           ValleyMountainWidthKm = 85f, ValleyCanyonWidthKm = 18f, ValleyLowFloor = 0.45f, ValleyCanyonFloor = 0.1f,
+                           ValleyMountainReliefKm = 0.4f, ValleyMountainRangeKm = 1.2f,
+                           ValleyWidthNoise = 0.55f, ValleyDepthNoise = 0.3f,
+                           // where two valleys meet: a smooth maximum over κ·(smaller carve), only between valleys that
+                           // slope against each other (a ridge), so pieces of one valley join without a bump
+                           ValleyRidgeSoftness = 0.5f;
+
+        public static float ValleyDepthKm(double catchmentKm2, float reliefKm)
+        {
+            float sA = math.saturate(ValleyS0 + ValleyS1 * (float)math.log10(math.max(catchmentKm2, 1.0) / ValleyRefKm2));
+            return sA * (ValleyBaseKm + ValleyRelief * reliefKm);
+        }
+
+        public static float ValleyHalfWidthKm(double catchmentKm2)
+            => math.min(ValleyWidthKm * (float)math.pow(math.max(catchmentKm2, 1.0) / ValleyRefKm2, ValleyWidthExp), ValleyMaxWidthKm);
+
+        /// <summary>Depth of the valleys at q (warped unit direction), km ≥ 0, and the gradient of −depth (km per unit of
+        /// the unit sphere): the distance to each nearby Bézier piece (three chords); profile flat over the piece's floor
+        /// share (B.w) of the half-width, then 1 − smoothstep. Pieces combine by a maximum, smoothed where they slope
+        /// against each other (the ridge between two valleys is rounded, not a crease).</summary>
+        public static float ValleyKm(float3 q, int tw, ElevationInputs I, float radiusKm, out float3 grad)
+        {
+            grad = float3.zero;
+            if (I.chanStart == null || I.chanList.Length == 0) return 0f;
+            float best = 0f;
+            for (int k = I.chanStart[tw]; k < I.chanStart[tw + 1]; k++)
+            {
+                int c = I.chanList[k];
+                float4 A = I.chanA[c], C = I.chanC[c]; float3 Bc = I.chanB[c].xyz; float2 W = I.chanW[c];
+                float dMin = 1e9f, tMin = 0f; float3 cl = q;
+                float3 prev = A.xyz;
+                for (int i = 1; i <= 3; i++)
+                {
+                    float t1 = i / 3f, u1 = 1f - t1;
+                    float3 next = u1 * u1 * A.xyz + 2f * t1 * u1 * Bc + t1 * t1 * C.xyz;
+                    float3 seg = next - prev;
+                    float sp = math.saturate(math.dot(q - prev, seg) / math.max(math.dot(seg, seg), 1e-20f));
+                    float3 x = prev + sp * seg;
+                    float dd = math.distance(q, x);
+                    if (dd < dMin) { dMin = dd; tMin = (i - 1 + sp) / 3f; cl = x; }
+                    prev = next;
+                }
+                float depth = math.lerp(A.w, C.w, tMin), wu = math.lerp(W.x, W.y, tMin) / radiusKm;
+                float xr = dMin / math.max(wu, 1e-9f);
+                if (xr >= 1f) continue;
+                float fl = I.chanB[c].w, xf = math.saturate((xr - fl) / (1f - fl));
+                float carve = depth * (1f - xf * xf * (3f - 2f * xf));
+                if (carve <= 1e-7f) continue;
+                float3 dir = q - cl; dir -= q * math.dot(dir, q);
+                float dl = math.length(dir);
+                float3 g = dl > 1e-12f ? depth * 6f * xf * (1f - xf) / ((1f - fl) * wu) * (dir / dl) : float3.zero;
+                CombineValley(ref best, ref grad, carve, g);
+            }
+            return best;
+        }
+
+        /// <summary>Adds a valley's carve c (gradient of −c: g) to the running one: a maximum, smoothed over
+        /// ValleyRidgeSoftness × the smaller carve where the two slope against each other (iq's polynomial smooth
+        /// maximum; its gradient is the blend of the two). The shader's twin is EV6_CombineValley.</summary>
+        public static void CombineValley(ref float best, ref float3 bestGrad, float c, float3 g)
+        {
+            if (best <= 0f) { best = c; bestGrad = g; return; }
+            float la = math.length(bestGrad), lb = math.length(g);
+            float opp = la > 1e-12f && lb > 1e-12f ? math.saturate(-math.dot(bestGrad, g) / (la * lb)) : 0f;
+            float k = ValleyRidgeSoftness * math.min(best, c) * opp;
+            if (k <= 1e-7f) { if (c > best) { best = c; bestGrad = g; } return; }
+            float h = math.saturate(0.5f + 0.5f * (c - best) / k);
+            best = math.lerp(best, c, h) + k * h * (1f - h);
+            bestGrad = math.lerp(bestGrad, g, h);
+        }
+
+        /// <summary>Version 6 base: the Clough–Tocher surface (C1) of the vertex heights and gradients at the warped
+        /// position; also its triangle and weights there, and its gradient (km per unit of the unit sphere, in the
+        /// triangle's plane) for the gullies and the view's lighting.</summary>
+        public static float BaseKm(float3 p, int t, ElevationInputs I, float radiusKm, out int triW, out float3 w, out float3 grad,
+                                   out float3 q)
+        {
+            q = ElevationV3.Warp(p, radiusKm);
+            triW = ElevationV3.Locate(q, t, I, out w);
+            var T = I.tri; var V = I.vertBase; var G = I.baseGrad;
+            int ia = T[triW * 3], ib = T[triW * 3 + 1], ic = T[triW * 3 + 2];
+            return CloughTocher(w, V[ia], V[ib], V[ic], G[ia].xyz, G[ib].xyz, G[ic].xyz, out grad);
+        }
+
+        /// <summary>The Clough–Tocher macro-element: the triangle split at its centroid into three cubic Bézier patches,
+        /// C1 inside and, with each edge's cross-derivative linear between its vertices' gradients, C1 across edges.
+        /// a, b, c = vertex position (xyz) and value (w); ga, gb, gc = vertex gradients; w = barycentric weights.</summary>
+        public static float CloughTocher(float3 w, float4 a, float4 b, float4 c, float3 ga, float3 gb, float3 gc, out float3 grad)
+        {
+            float3 cen = (a.xyz + b.xyz + c.xyz) / 3f;
+            // the middle control point of each sub-patch (edge ab, bc, ca)
+            float eab = EdgeMid(a, b, ga, gb, cen), ebc = EdgeMid(b, c, gb, gc, cen), eca = EdgeMid(c, a, gc, ga, cen);
+            float ia = a.w + math.dot(ga, cen - a.xyz) / 3f, ib = b.w + math.dot(gb, cen - b.xyz) / 3f,
+                  ic = c.w + math.dot(gc, cen - c.xyz) / 3f;
+            float ca = (ia + eab + eca) / 3f, cb = (ib + ebc + eab) / 3f, cc = (ic + eca + ebc) / 3f;
+            float cv = (ca + cb + cc) / 3f;
+            // the sub-patch opposite the smallest weight: vertices P (i), Q (j) and the centroid
+            float4 P, Q; float3 gp, gq; float ip, iq, cp, cq, e, wi, wj, wk;
+            if (w.z <= w.x && w.z <= w.y) { P = a; Q = b; gp = ga; gq = gb; ip = ia; iq = ib; cp = ca; cq = cb; e = eab; wi = w.x; wj = w.y; wk = w.z; }
+            else if (w.x <= w.y) { P = b; Q = c; gp = gb; gq = gc; ip = ib; iq = ic; cp = cb; cq = cc; e = ebc; wi = w.y; wj = w.z; wk = w.x; }
+            else { P = c; Q = a; gp = gc; gq = ga; ip = ic; iq = ia; cp = cc; cq = ca; e = eca; wi = w.z; wj = w.x; wk = w.y; }
+            float u = wi - wk, v = wj - wk, s = 3f * wk;
+            float3 pq = Q.xyz - P.xyz;
+            float epq = P.w + math.dot(gp, pq) / 3f, eqp = Q.w - math.dot(gq, pq) / 3f;
+            float f = u * u * u * P.w + v * v * v * Q.w + s * s * s * cv
+                      + 3f * u * u * v * epq + 3f * u * v * v * eqp + 3f * u * u * s * ip + 3f * v * v * s * iq
+                      + 3f * u * s * s * cp + 3f * v * s * s * cq + 6f * u * v * s * e;
+            float fu = 3f * u * u * P.w + 6f * u * v * epq + 3f * v * v * eqp + 6f * u * s * ip + 3f * s * s * cp + 6f * v * s * e;
+            float fv = 3f * v * v * Q.w + 3f * u * u * epq + 6f * u * v * eqp + 6f * v * s * iq + 3f * s * s * cq + 6f * u * s * e;
+            float fs = 3f * s * s * cv + 3f * u * u * ip + 3f * v * v * iq + 6f * u * s * cp + 6f * v * s * cq + 6f * u * v * e;
+            // gradient in the plane: g·(Q − P) = fv − fu, g·(cen − P) = fs − fu
+            float3 e1 = pq, e2 = cen - P.xyz;
+            float g11 = math.dot(e1, e1), g12 = math.dot(e1, e2), g22 = math.dot(e2, e2);
+            float r1 = fv - fu, r2 = fs - fu, det = g11 * g22 - g12 * g12;
+            float al = (r1 * g22 - r2 * g12) / det, be = (r2 * g11 - r1 * g12) / det;
+            grad = al * e1 + be * e2;
+            return f;
+        }
+
+        /// <summary>The control point at the middle of the sub-patch on edge (i, j) such that the derivative across the
+        /// edge varies linearly between the vertices' (shared by the neighbouring triangle, so the surface is C1).</summary>
+        static float EdgeMid(float4 pi, float4 pj, float3 gi, float3 gj, float3 cen)
+        {
+            float3 e = pj.xyz - pi.xyz, m = cen - pi.xyz;
+            float dv = -math.dot(m, e) / math.dot(e, e), du = -dv - 1f;
+            float3 n = m + dv * e;   // across the edge, into the triangle
+            float eij = pi.w + math.dot(gi, e) / 3f, eji = pj.w - math.dot(gj, e) / 3f;
+            return (math.dot(gi, n) + math.dot(gj, n)) / 6f - du * eij - dv * eji;
+        }
+
+        public static void StyleAt(ElevationInputs I, int tw, float3 w, out float4 st, out float3 grad)
+        {
+            int a = I.tri[tw * 3], b = I.tri[tw * 3 + 1], c = I.tri[tw * 3 + 2];
+            st = w.x * I.style[a] + w.y * I.style[b] + w.z * I.style[c];
+            grad = w.x * I.baseGrad[a].xyz + w.y * I.baseGrad[b].xyz + w.z * I.baseGrad[c].xyz;
+        }
+
+        /// <summary>Ridged and gully relief, km, before the land mask. reliefAmp = the interpolated relief amplitude
+        /// (g0.w); footprint = pixel size on the unit sphere (0: none).</summary>
+        public static float ExtraKm(float3 p, double3 pf, float reliefAmp, float4 st, float3 grad, int octaves,
+                                    float detailReliefKm, float detailWavelengthKm, float radiusKm, float footprint)
+        {
+            float A = reliefAmp * (detailReliefKm / ElevationV2.ReferenceReliefKm);
+            float h = 0f;
+            if (st.x > 1e-3f)
+                h += A * st.x * RidgedScale * (float)Ridged(p * (radiusKm / RidgedWavelengthKm),
+                                                            FinerOctaves(RidgedWavelengthKm, octaves, detailWavelengthKm, 16));
+            if (st.y > 1e-3f)
+                h += Gullies(p, grad, math.max(A, GullyMinReliefKm) * st.y * GullyAmp, octaves, detailWavelengthKm, radiusKm, footprint);
+            return h;
+        }
+
+        /// <summary>Ridged multifractal, additive (the coarse octaves never change with the count), about [−1, 1].</summary>
+        public static double Ridged(double3 p, int octaves)
+        {
+            double sum = 0.0, amp = 1.0, f = 1.0; float wgt = 1f;
+            for (int o = 0; o < octaves; o++)
+            {
+                float n = SurfaceDetail.Value(p * f, SurfaceDetail.Salt + RidgedSalt + (uint)o);
+                float r = (1f - math.abs(n)) * (1f - math.abs(n));
+                sum += amp * (2f * r - 1f) * wgt;
+                wgt = math.saturate(1.5f * r);
+                amp *= RidgedGain; f *= 2.0;
+            }
+            return sum / SurfaceDetail.AdditiveNorm;
+        }
+
+        /// <summary>Octaves from startKm halving, down to the detail's finest wavelength (at most max).</summary>
+        public static int FinerOctaves(float startKm, int octaves, float detailWavelengthKm, int max)
+        {
+            float finest = detailWavelengthKm / math.pow(2f, math.max(octaves - 1, 0));
+            int k = 0;
+            for (float wl = startKm; k < max && wl >= finest * 0.999f; wl *= 0.5f) k++;
+            return k;
+        }
+
+        public static float Gullies(float3 p, float3 gradKm, float amp, int octaves, float detailWavelengthKm,
+                                    float radiusKm, float footprint)
+        {
+            int n = FinerOctaves(GullyWavelengthKm, octaves, detailWavelengthKm, GullyMaxOctaves);
+            float h = 0f; float3 g = gradKm;
+            float fq = radiusKm / GullyWavelengthKm;
+            for (int o = 0; o < n; o++)
+            {
+                float fade = footprint > 0f ? math.saturate(1.5f - 4f * footprint * fq) : 1f;   // gone by 3/8 of a period per pixel
+                float3 gt = g - p * math.dot(g, p);
+                float gl = math.length(gt);
+                float strength = math.smoothstep(0f, 1f, GullyFloor + gl / radiusKm / GullySlopeRef) * fade;   // eases in on flats
+                if (strength > 1e-3f)
+                {
+                    float3 side = math.cross(p, gt / gl);
+                    float3 q = p * fq;
+                    float3 c0 = math.floor(q - 0.5f);
+                    float sum = 0f, wsum = 0f; float3 dsum = float3.zero;
+                    for (int k = 0; k < 8; k++)
+                    {
+                        float3 cell = c0 + new float3(k & 1, (k >> 1) & 1, (k >> 2) & 1);
+                        uint3 hsh = SurfaceDetail.Pcg3d((uint3)(int3)cell + (SurfaceDetail.Salt + GullySalt + (uint)o));
+                        float3 pt = cell + 0.5f + GullyJitter * ((float3)(hsh >> 8) * (1f / 16777216f) - 0.5f);
+                        float3 d = q - pt;
+                        float w = math.exp(-GullySharpness * math.dot(d, d));
+                        float ph = math.dot(d, side) * (2f * math.PI);
+                        sum += w * math.cos(ph); dsum -= w * math.sin(ph) * (2f * math.PI) * side; wsum += w;
+                    }
+                    if (wsum > 1e-6f)
+                    {
+                        float a = amp * strength;
+                        h += a * sum / wsum;
+                        g += GullyFeedback * a * fq * dsum / wsum;
+                    }
+                }
+                amp *= GullyGain; fq *= 2f;
+            }
+            return h;
         }
     }
 }

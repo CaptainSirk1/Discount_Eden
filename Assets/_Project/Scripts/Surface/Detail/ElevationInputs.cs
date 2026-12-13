@@ -23,6 +23,12 @@ namespace PlanetGen.Surface.Detail
         /// distance to the ridge instead of the simulation's crust age, and the open ocean floor's remaining vertex noise
         /// smoothed. Interpolated, as the version 1 base.</summary>
         public float[] baseKm;
+        /// <summary>Version 6 valleys along the drainage (FINAL_DETAIL_PASS.md §4.5): quadratic Bézier pieces, start
+        /// (xyz, depth km), control (xyz, 0), end (xyz, depth km), half-widths km (start, end); per triangle, the pieces
+        /// near it (chanStart, chanList). Empty when the world has no hydrology.</summary>
+        public float4[] chanA, chanB, chanC;
+        public float2[] chanW;
+        public int[] chanStart, chanList;
         /// <summary>The feature profiles evaluated at each vertex, km: added to the base for the sea level, which is
         /// computed per vertex (the shader evaluates the profiles per pixel).</summary>
         public float[] vertexProfileKm;
@@ -45,6 +51,8 @@ namespace PlanetGen.Surface.Detail
         /// unit of the unit sphere, tangent; least squares over the neighbours); per triangle its vertices (the
         /// snapshot's) and the triangle across the edge opposite each vertex (−1 none), for locating warped points.</summary>
         public float4[] vertBase, baseGrad;
+        /// <summary>Version 6: per vertex (ridged, dissection, 0, 0) from the terrain style (ElevationV6.Style).</summary>
+        public float4[] style;
         public int[] tri, triNb;
 
         /// <summary>A measured planet's relief (MeasuredRelief), or null: then baseKm is the measured vertex means and
@@ -170,8 +178,188 @@ namespace PlanetGen.Surface.Detail
                     var f = inp.fab0[i]; f.w = 0f; inp.fab0[i] = f;
                 }
             }
+            if (terrainVersion >= 6 && mr == null) SmoothContinents(inp, adj, BaseSmoothPasses);
             BuildSmoothBase(s, adj, inp);
+            BuildValleys(s, d, adj, inp, terrainVersion >= 6 && mr == null);
+            // version 6: the terrain style's relief character (measured planets: none)
+            inp.style = new float4[n];
+            if (mr == null && d.terrainStyle != null)
+                for (int i = 0; i < n; i++) inp.style[i] = ElevationV6.Style((TerrainStyle)d.terrainStyle[i]);
             return inp;
+        }
+
+        /// <summary>Taubin λ|μ pass pairs on the version 6 base (FINAL_DETAIL_PASS.md §4.5).</summary>
+        public const int BaseSmoothPasses = 5;
+        public const float TaubinLambda = 0.5f, TaubinMu = -0.53f;
+
+        /// <summary>Version 6: low-pass the base (Taubin λ|μ passes: removes the one-vertex bumps, which any surface
+        /// through them draws as triangles, without shrinking the broad shape). Continents and oceans are smoothed each
+        /// within itself: vertices on the boundary between continental and oceanic crust (ocean fraction 0.5; the
+        /// continental slope) keep their heights, so the margins stay sharp.</summary>
+        static void SmoothContinents(ElevationInputs inp, MeshAdjacency adj, int passes)
+        {
+            int n = inp.baseKm.Length; var h = inp.baseKm;
+            var free = new bool[n];
+            for (int i = 0; i < n; i++)
+            {
+                bool cont = inp.ocean[i].y < 0.5f, f = true;
+                for (int k = adj.start[i]; f && k < adj.start[i + 1]; k++) f = (inp.ocean[adj.nb[k]].y < 0.5f) == cont;
+                free[i] = f;
+            }
+            var tmp = new float[n];
+            for (int pass = 0; pass < 2 * passes; pass++)
+            {
+                float f = (pass & 1) == 0 ? TaubinLambda : TaubinMu;
+                for (int i = 0; i < n; i++)
+                {
+                    if (!free[i]) { tmp[i] = h[i]; continue; }
+                    double m = 0; int c = adj.start[i + 1] - adj.start[i];
+                    for (int k = adj.start[i]; k < adj.start[i + 1]; k++) m += h[adj.nb[k]];
+                    tmp[i] = h[i] + f * (float)(m / c - h[i]);
+                }
+                System.Array.Copy(tmp, h, n);
+            }
+        }
+
+        /// <summary>Version 6 valleys from the stored drainage (receivers): at each land vertex v with a receiver r, one
+        /// quadratic Bézier per incoming leg u→v (or from v itself at a source), from the midpoint of u–v through v to
+        /// the midpoint of v–r. All the pieces at v end on the same tangent, so tributaries merge into the stem and the
+        /// stem continues into r's pieces without a kink. Depth and half-width grow with the catchment (from the stored
+        /// receivers; the climate doesn't enter) and depth with the relief; depth is capped by the height above the sea
+        /// at each end and is zero in lake basins, so valleys fade out at coasts and lakes keep their levels.</summary>
+        static void BuildValleys(GeologicalSnapshot s, TerrainDescriptors d, MeshAdjacency adj, ElevationInputs inp, bool on)
+        {
+            int n = s.VertexCount, nt = s.triangles.Length / 3;
+            inp.chanStart = new int[nt + 1];
+            inp.chanA = new float4[0]; inp.chanB = new float4[0]; inp.chanC = new float4[0]; inp.chanW = new float2[0];
+            inp.chanList = new int[0];
+            if (!on || d.hydroReceiver == null || !d.header.hasHydrology) return;
+            float R = s.header.physicalRadiusKm, sea = d.header.hydroSeaLevelKm;
+            var recv = d.hydroReceiver; var pos = s.position; var h = inp.baseKm;
+            // catchment, km² (upstream first: Kahn order over the receiver forest)
+            var indeg = new int[n];
+            for (int v = 0; v < n; v++) if (recv[v] >= 0) indeg[recv[v]]++;
+            var catchment = new double[n]; var queue = new int[n]; int qh = 0, qt = 0;
+            for (int v = 0; v < n; v++) { catchment[v] = adj.vertexArea[v] * R * R; if (indeg[v] == 0) queue[qt++] = v; }
+            while (qh < qt)
+            {
+                int v = queue[qh++], r = recv[v];
+                if (r < 0) continue;
+                catchment[r] += catchment[v];
+                if (--indeg[r] == 0) queue[qt++] = r;
+            }
+            bool Lake(int v)
+            {
+                int k = d.hydroDepression != null ? d.hydroDepression[v] : -1;
+                return k >= 0 && d.depressionKind[k] != (byte)DepressionKind.Breached;
+            }
+            // the shape by terrain (FINAL_DETAIL_PASS.md §4.5): mountains (high relief), tablelands (plateaus and platforms:
+            // canyons in flat tops), else lowland; each edge's width and depth vary by a hash of the edge, so the ridges
+            // between valleys wander and their heights vary
+            // platforms: canyons in flat tops; plateaus half that (their edges and high relief are dissected like mountains)
+            float Table(int v) => d.terrainStyle[v] == (byte)TerrainStyle.Platform ? 1f : d.terrainStyle[v] == (byte)TerrainStyle.Plateau ? 0.5f : 0f;
+            // mountain share by style (old ranges are as densely dissected as young ones, only lower), more where the
+            // relief is higher
+            float Mount(int v)
+            {
+                float st = (TerrainStyle)d.terrainStyle[v] switch
+                {
+                    TerrainStyle.YoungOrogen => 1f, TerrainStyle.ContinentalArc => 0.9f, TerrainStyle.IslandArc => 0.8f,
+                    TerrainStyle.OldOrogen => 0.7f, TerrainStyle.StrikeSlip => 0.6f, TerrainStyle.Rift => 0.5f,
+                    TerrainStyle.Plateau => 0.8f, TerrainStyle.Shield => 0.2f, _ => 0f,
+                };
+                float byRelief = math.saturate((d.reliefAmplitudeKm[v] - ElevationV6.ValleyMountainReliefKm) / ElevationV6.ValleyMountainRangeKm);
+                return math.max(st * math.saturate(0.5f + d.reliefAmplitudeKm[v]), byRelief) * (1f - Table(v));
+            }
+            float EdgeHash(int a, int b, uint salt)
+            {
+                uint x = (uint)math.min(a, b) * 0x9E3779B1u ^ (uint)math.max(a, b) * 0x85EBCA77u ^ salt * 0xC2B2AE3Du;
+                x ^= x >> 15; x *= 0x2C1B3C6Du; x ^= x >> 12; x *= 0x297A2D39u; x ^= x >> 15;
+                return (x >> 8) * (1f / 16777216f);
+            }
+            float HalfWidth(int v, int w, double area)
+            {
+                float a = (float)math.max(area / ElevationV6.ValleyRefKm2, 1.0);
+                float low = ElevationV6.ValleyHalfWidthKm(area);
+                float canyon = math.min(ElevationV6.ValleyCanyonWidthKm * math.pow(a, 0.3f), ElevationV6.ValleyMaxWidthKm);
+                float m = 0.5f * (Mount(v) + Mount(w)), tb = 0.5f * (Table(v) + Table(w));
+                float wd = math.lerp(math.lerp(low, math.max(low, ElevationV6.ValleyMountainWidthKm), m), canyon, tb);
+                return wd * (1f - 0.5f * ElevationV6.ValleyWidthNoise + ElevationV6.ValleyWidthNoise * EdgeHash(v, w, 1u));
+            }
+            float Floor(int v)
+                => math.lerp(math.lerp(ElevationV6.ValleyLowFloor, 0f, Mount(v)), ElevationV6.ValleyCanyonFloor, Table(v));
+            float LevelOf(int v)
+            {
+                float L = d.hydroDepression != null && d.hydroDepression[v] >= 0 ? d.depressionLakeKm[d.hydroDepression[v]] : sea;
+                return float.IsNaN(L) ? h[v] : L;   // a dry basin: its floor
+            }
+            float Depth(int v, int w, double area, float hEnd, float level)
+                => math.min(ElevationV6.ValleyDepthKm(area, 0.5f * (d.reliefAmplitudeKm[v] + d.reliefAmplitudeKm[w]))
+                            * (1f - 0.5f * ElevationV6.ValleyDepthNoise + ElevationV6.ValleyDepthNoise * EdgeHash(v, w, 2u)),
+                            ElevationV6.ValleyCoast * math.max(hEnd - level, 0f));
+            var A = new System.Collections.Generic.List<float4>(); var B = new System.Collections.Generic.List<float4>();
+            var C = new System.Collections.Generic.List<float4>(); var W = new System.Collections.Generic.List<float2>();
+            var pieceStart = new int[n + 1];
+            var ups = new System.Collections.Generic.List<int>[n];
+            for (int u = 0; u < n; u++) if (recv[u] >= 0) (ups[recv[u]] ??= new System.Collections.Generic.List<int>()).Add(u);
+            for (int v = 0; v < n; v++)
+            {
+                pieceStart[v] = A.Count;
+                int r = recv[v];
+                if (r < 0 || h[v] <= sea || Lake(v)) continue;
+                float3 pv = pos[v];
+                // into a lake: the valley runs on to the lake's vertex (under its water), limited by the lake's level
+                // instead of ending halfway, so it reaches the shore
+                bool toLake = Lake(r);
+                float3 end = toLake ? pos[r] : math.normalize(pv + pos[r]);
+                float hEnd = toLake ? h[v] : 0.5f * (h[v] + h[r]);
+                float d1 = Depth(v, r, catchment[v], hEnd, toLake ? LevelOf(r) : sea), w1 = HalfWidth(v, r, catchment[v]);
+                float fl = Floor(v);
+                void Add(float3 start, float d0, float w0)
+                {
+                    if (math.max(d0, d1) <= 1e-4f) return;
+                    A.Add(new float4(start, d0)); B.Add(new float4(pv, fl)); C.Add(new float4(end, d1)); W.Add(new float2(w0, w1));
+                }
+                // a source: the valley starts from nothing, narrow (wider in mountains, where valleys fill the space)
+                if (ups[v] == null) Add(pv, 0f, math.lerp(0.3f, 0.7f, Mount(v)) * w1);
+                else foreach (int u in ups[v])
+                {
+                    if (h[u] <= sea) continue;
+                    float hs = 0.5f * (h[u] + h[v]);
+                    Add(math.normalize(pos[u] + pv), Lake(u) ? 0f : Depth(u, v, catchment[u], hs, sea), HalfWidth(u, v, catchment[u]));
+                }
+            }
+            pieceStart[n] = A.Count;
+            inp.chanA = A.ToArray(); inp.chanB = B.ToArray(); inp.chanC = C.ToArray(); inp.chanW = W.ToArray();
+            // per triangle: the pieces whose control vertex is in the triangle's closed one-ring, within reach
+            var T = s.triangles; var list = new System.Collections.Generic.List<int>();
+            var ring = new System.Collections.Generic.List<int>(); var mark = new int[n];
+            for (int v = 0; v < n; v++) mark[v] = -1;
+            for (int t = 0; t < nt; t++)
+            {
+                inp.chanStart[t] = list.Count;
+                ring.Clear();
+                for (int k = 0; k < 3; k++)
+                {
+                    int a = T[t * 3 + k];
+                    if (mark[a] != t) { mark[a] = t; ring.Add(a); }
+                    for (int j = adj.start[a]; j < adj.start[a + 1]; j++) { int b = adj.nb[j]; if (mark[b] != t) { mark[b] = t; ring.Add(b); } }
+                }
+                float3 pa = pos[T[t * 3]], pb = pos[T[t * 3 + 1]], pc = pos[T[t * 3 + 2]];
+                float3 cen = (pa + pb + pc) / 3f;
+                float circ = math.max(math.max(math.distance(cen, pa), math.distance(cen, pb)), math.distance(cen, pc));
+                ring.Sort();
+                foreach (int v in ring)
+                    for (int k = pieceStart[v]; k < pieceStart[v + 1]; k++)
+                    {
+                        float3 ctl = inp.chanB[k].xyz;
+                        float rad = math.max(math.distance(ctl, inp.chanA[k].xyz), math.distance(ctl, inp.chanC[k].xyz));
+                        float wmax = math.max(inp.chanW[k].x, inp.chanW[k].y) / R;
+                        if (math.distance(cen, ctl) <= circ + rad + wmax) list.Add(k);
+                    }
+            }
+            inp.chanStart[nt] = list.Count;
+            inp.chanList = list.ToArray();
         }
 
         /// <summary>Version 3 inputs: vertex gradients of the base and triangle neighbours (ElevationV3).</summary>

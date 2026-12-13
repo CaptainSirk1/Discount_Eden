@@ -3,9 +3,11 @@
 //   Eval:   version 1 relief noise (SD_FbmAdditive, no footprint fade) at material coordinates.
 //   EvalV2: version 2 height above the interpolated base: feature profiles (per triangle) + grain detail, no footprint.
 //   EvalBaseV3: version 3 smooth, warped base (EV3_BaseKm), the search starting at the containing triangle.
+//   EvalV6: version 6 total height: smooth base + grain detail (ridged share removed) + ridged and gully terms.
 #pragma kernel Eval
 #pragma kernel EvalV2
 #pragma kernel EvalBaseV3
+#pragma kernel EvalV6
 #include "ElevationV2.hlsl"
 
 StructuredBuffer<float3> _Points;    // Eval: unit material coordinates; EvalV2: unit directions
@@ -38,4 +40,24 @@ void EvalBaseV3(uint3 id : SV_DispatchThreadID)
     if ((int)id.x >= _Count) return;
     uint tw; float3 w;
     _Out[id.x] = EV3_BaseKm(_Points[id.x], _Tri[id.x], _RadiusKm, tw, w);
+}
+
+[numthreads(64, 1, 1)]
+void EvalV6(uint3 id : SV_DispatchThreadID)
+{
+    if ((int)id.x >= _Count) return;
+    float3 p = _Points[id.x];
+    uint tw; float3 w;
+    float3 grad, unused, q, vGrad;
+    float baseKm = EV6_BaseKm(p, _Tri[id.x], _RadiusKm, tw, w, grad, q);
+    baseKm -= EV6_ValleyKm(q, tw, _RadiusKm, vGrad);
+    grad += vGrad;
+    float4 st;
+    EV6_StyleAt(tw, w, st, unused);
+    float4 oc = _Oc[id.x];
+    float h = EV_HeightAboveBaseKm(p, p * _Freq, _G0[id.x], _G1[id.x], oc, _Tri[id.x], _Octaves, _Relief, _RadiusKm, 0.0, 0.0,
+                                   EV6_GRAIN_SCALE * (1.0 - EV6_RIDGED_REPLACE * st.x));
+    h += (1.0 - saturate(oc.y)) * EV6_ExtraKm(p, p * _Freq, _G0[id.x].w, st, grad, _Octaves, _Relief, _RadiusKm / _Freq,
+                                              _RadiusKm, 0.0, 0.0);
+    _Out[id.x] = baseKm + h;
 }
