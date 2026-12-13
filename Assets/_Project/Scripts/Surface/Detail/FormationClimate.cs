@@ -66,7 +66,8 @@ namespace PlanetGen.Surface.Detail
     ///    the Surface climate's. The ocean has a deep layer (winter overturning, summer stratification) whose heat
     ///    spreads over the ocean (eddies), and, once the winds are known, wind-driven gyres carry both layers' heat
     ///    (OceanGyres). Heat and storm-moisture transport scale with the spin (TransportScale).
-    ///    Then − 6.5 K per km above sea level.
+    ///    Then − 6.5 K per km above sea level, and over land + the dry-ground excess once the precipitation is known
+    ///    (land that can't evaporate runs a warmer surface; DryWarmKPerW).
     /// 3. Circulation per season (4): rotating planets get bands of cells (count from the rotation period) centred on
     ///    the season's warmest latitude (the rainy band follows the sun; on a steeply tilted planet it reaches far
     ///    toward the poles); a tidally locked planet gets one cell from the point under the star.
@@ -128,6 +129,12 @@ namespace PlanetGen.Surface.Detail
         /// coastal range takes ~10% of the moisture flux (Western Ghats ~5–10%); 0.5 (to 2026-12-12) gave coastal
         /// cells 15–23 m/yr and made land wetter than the ocean.</summary>
         public const float ClimbRainPerKm = 0.1f;
+        /// <summary>Dry ground is warmer (§5.1.7): land that can't evaporate gives its surface's net radiation to the air
+        /// as sensible heat, which needs a warmer surface: ΔT = Rn·(1 − EF)·r_a/(ρ·c_p), with Rn the surface's net
+        /// radiation (a share of the sunlight minus the net longwave loss), EF the evaporative fraction (precipitation
+        /// over potential evaporation, at most 1) and r_a/(ρ·c_p) ≈ 50 s/m / 1200 J/m³/K. A diagnostic of the surface,
+        /// like the lapse rate: the column's energy balance is unchanged. Tunable while open.</summary>
+        public static float DryWarmKPerW = 0.04f, SurfaceSunShare = 0.5f, SurfaceNetLongwaveW = 100f;
         // land evaporation from soil water (a bucket per vertex, model moisture units; ~1 unit ≈ 30 mm at Earth calibration)
         public const float SoilCapacity = 4f, LandEvapFactor = 0.6f, SoilDrainPerStep = 0.002f, FrozenSoilEvap = 0.1f;
         // storm (eddy) mixing of moisture: diffusivity at 1 bar, m²/s, peaking in the mid-latitude storm belts
@@ -223,14 +230,17 @@ namespace PlanetGen.Surface.Detail
             var lapse = new float[n];
             for (int i = 0; i < n; i++) lapse[i] = LapseKPerKm * math.max(elevKm[i] - sea, 0f);
             // first pass: snow cover from temperature alone (refined below once the snowfall is known)
+            // the atmosphere's heat transport: mostly between latitude bands (the eddies' pole-ward transport), a
+            // small part between neighbours (§5.1.8)
             var T0 = EnergyBalance(Q, ocean, lapse, adj, inp, o, R, null, out var sst, out var seaIce);
             var Tm = new float[Months][];
             var Tann = new float[n]; var Twarm = new float[n]; var Tcold = new float[n];
             for (int m = 0; m < Months; m++) Tm[m] = new float[n];
+            float[][] dryK = null;   // per month: dry ground's surface excess, K (set once the precipitation is known)
             void SurfaceTemperatures()
             {
                 for (int m = 0; m < Months; m++)
-                    for (int i = 0; i < n; i++) Tm[m][i] = T0[m][i] - lapse[i];
+                    for (int i = 0; i < n; i++) Tm[m][i] = T0[m][i] - lapse[i] + (dryK != null ? dryK[m][i] : 0f);
                 for (int i = 0; i < n; i++)
                 {
                     float sum = 0f, hi = float.MinValue, lo = float.MaxValue;
@@ -264,11 +274,14 @@ namespace PlanetGen.Surface.Detail
             float stepSeconds = spacing * 1000f / BaseWindMs;
             float diffW = DiffuseEverySteps * stepSeconds / (R * 1000f * R * 1000f) / math.sqrt(3f);   // × (k_i + k_j)/2 per edge
             var cgq = new CgWork(n); var qrhs = new float[n];
+            var thermal = new ThermalWork(n);
             for (int cycle = 0; cycle < 2; cycle++)
                 for (int se = 0; se < Seasons; se++)
                 {
                     for (int i = 0; i < n; i++) Ts[i] = (Tm[3 * se][i] + Tm[3 * se + 1][i] + Tm[3 * se + 2][i]) / 3f;
                     Circulation(sp, ax, ay, az, Ts, area, o, cells, spinSign, wind, uplift);
+                    if (o.spinMode != SpinMode.TidallyLocked && ThermalWindGain > 0f)
+                        ThermalCirculation(sp, ax, ay, az, Ts, lapse, area, adj, R, spinSign, wind, uplift, thermal);
                     if (cycle == 1) for (int i = 0; i < n; i++) windSum[i] += wind[i];
                     System.Threading.Tasks.Parallel.For(0, n, i =>
                     {
@@ -360,6 +373,21 @@ namespace PlanetGen.Surface.Detail
 
             float3[] current = null; float[] gyrePsi = null; long gyreMs = 0; float gyreCourant = 0f;
             Overturning.Result overturning = null;
+            // dry ground's surface excess, from the first pass's temperatures and this precipitation
+            dryK = new float[Months][];
+            for (int m = 0; m < Months; m++) dryK[m] = new float[n];
+            for (int i = 0; i < n; i++)
+            {
+                if (ocean[i]) continue;
+                float pet = Hydrology.PetMm(Tann[i] - 273.15f, Twarm[i] - 273.15f, Tcold[i] - 273.15f, Hydrology.PetMmPerDegreeMonth);
+                float ef = pet > 1f ? math.saturate(precip[i] / pet) : 1f;
+                for (int m = 0; m < Months; m++)
+                {
+                    float rn = math.max(SurfaceSunShare * Q[m][i] - SurfaceNetLongwaveW, 0f);
+                    dryK[m][i] = DryWarmKPerW * rn * (1f - ef);
+                }
+            }
+
             // second temperature pass: the reflective snow cover on land needs snowfall (dry cold land stays dark); sea
             // ice needs none. Precipitation and winds keep the first pass's temperatures.
             {
@@ -593,6 +621,13 @@ namespace PlanetGen.Surface.Detail
             // air (implicit, with the diffusion) and then the sea surface (implicit per vertex, with the new air) are
             // stepped in turn; the deep layer explicitly; currents spread the deep layer over the ocean
             var outT = new float[Months][]; for (int m = 0; m < Months; m++) outT[m] = new float[n];
+            // seasonal split (§5.1.8): the departures from the yearly-mean steady state are spread by
+            // SeasonalTransportShare of the transport, the steady state itself by all of it. The matrix carries the weak
+            // part; the rest acts on the steady state as a fixed source. (Updating that source from each year's mean
+            // instead overshoots year on year once the share is below about a half.)
+            float wS = SeasonalSplit ? w * SeasonalTransportShare : w;
+            var lapMean = SeasonalSplit ? new float[n] : null;
+            if (SeasonalSplit) Laplacian(adj, T, lapMean);
             var To = new float[n]; var Eice = new float[n]; var Td = new float[n];
             for (int i = 0; i < n; i++)
             {
@@ -605,11 +640,12 @@ namespace PlanetGen.Surface.Detail
             courant = adv != null ? adv.MaxCourant : 0f;
             float Cd = OceanHeatCapacity / 60f * DeepLayerM;
             sstK = new float[n]; seaIce = new float[n];
-            for (int year = 0; year < SpinUpYears; year++)
+            int years = SpinUpYears;
+            for (int year = 0; year < years; year++)
                 for (int m = 0; m < Months; m++)
                 {
                     var Qm = Q[m];
-                    bool last = year == SpinUpYears - 1;
+                    bool last = year == years - 1;
                     for (int i = 0; i < n; i++)
                     {
                         float cov = snowCover != null ? snowCover[i] : 1f;
@@ -626,7 +662,8 @@ namespace PlanetGen.Surface.Detail
                                          + (absorb - (ice ? IceAlbedoBoost : 0f)) * Qm[i] - A + OlrB * 273.15f);
                         if (last) { if (ice) seaIce[i] += 1f / Months; }
                     }
-                    SolveImplicit(adj, a, cdt, w, rhs, T, cg, 200);
+                    if (SeasonalSplit) for (int i = 0; i < n; i++) rhs[i] -= (w - wS) * lapMean[i];
+                    SolveImplicit(adj, a, cdt, wS, rhs, T, cg, 200);
                     for (int i = 0; i < n; i++)
                     {
                         if (!ocean[i]) continue;
@@ -763,6 +800,23 @@ namespace PlanetGen.Surface.Detail
             }
         }
 
+        /// <summary>y_i = Σ_j (x_i − x_j) over the neighbours (the unweighted mesh Laplacian Apply uses).</summary>
+        static void Laplacian(MeshAdjacency adj, float[] x, float[] y)
+        {
+            System.Threading.Tasks.Parallel.For(0, x.Length, i =>
+            {
+                float xi = x[i], lap = 0f;
+                for (int k = adj.start[i]; k < adj.start[i + 1]; k++) lap += xi - x[adj.nb[k]];
+                y[i] = lap;
+            });
+        }
+
+        /// <summary>Whether the seasonal departures get weaker transport than the yearly mean (§5.1.8): the mean is
+        /// spread by the full diffusion, the departures by SeasonalTransportShare of it, so continents get their own
+        /// seasons without leaving their yearly balance with the ocean. Tunable while open.</summary>
+        public static bool SeasonalSplit = true;
+        public static float SeasonalTransportShare = 0.5f;
+
         static void Apply(MeshAdjacency adj, float[] a, float[] cdt, float w, float[] x, float[] y)
         {
             System.Threading.Tasks.Parallel.For(0, x.Length, i =>
@@ -822,6 +876,77 @@ namespace PlanetGen.Surface.Detail
                 float3 ws = u * spinSign * eg + v * north;
                 wind[i] = ws.x * ax + ws.y * ay + ws.z * az;
                 uplift[i] = math.cos(math.PI * cells * math.abs(psi) / 90f);
+            }
+        }
+
+        /// <summary>Land–sea circulation (§5.1.7): each season, a place warmer than its latitude's mean (at sea level)
+        /// is low pressure, a colder one high pressure (smoothed over ~ThermalSmoothPasses mesh spacings). The wind
+        /// circles the anomaly (cyclonic about warm lows, anticyclonic about cool highs, fading toward the equator)
+        /// and drifts toward the lows; air rises over the lows and sinks over the highs. This gives summer monsoons
+        /// (onshore flow into hot continents), the subtropical highs over cool summer oceans (dry west coasts,
+        /// poleward moist flow up the east coasts) and dry winter highs over cold continents. Gain: wind, m/s per K of
+        /// anomaly per 1000 km; ThermalConvShare: the drift toward low pressure relative to the circling;
+        /// ThermalUpliftPerK: uplift per K of anomaly. Tunable while open.
+        /// On with the seasonal split (§5.1.8), which gives continents enough seasonal contrast to drive it: Earth's
+        /// station scores 5.13 K / 0.651 without it, 5.01 K / 0.623 at gain 2.</summary>
+        public static float ThermalWindGain = 2f, ThermalConvShare = 0.5f, ThermalUpliftPerK = 0.05f;
+        public static int ThermalSmoothPasses = 20;
+
+        sealed class ThermalWork
+        {
+            public readonly float[] phi, tmp;
+            public ThermalWork(int n) { phi = new float[n]; tmp = new float[n]; }
+        }
+
+        static void ThermalCirculation(float3[] sp, float3 ax, float3 ay, float3 az, float[] Ts, float[] lapse, float[] area,
+                                       MeshAdjacency adj, float R, float spinSign, float3[] wind, float[] uplift, ThermalWork wk)
+        {
+            int n = sp.Length;
+            const int B = 36;
+            var sum = new double[B]; var wsum = new double[B]; var band = new int[n];
+            for (int i = 0; i < n; i++)
+            {
+                int b = math.clamp((int)((math.asin(math.clamp(sp[i].y, -1f, 1f)) / math.PI + 0.5f) * B), 0, B - 1);
+                band[i] = b; sum[b] += (Ts[i] + lapse[i]) * area[i]; wsum[b] += area[i];
+            }
+            var phi = wk.phi; var tmp = wk.tmp;
+            for (int i = 0; i < n; i++) phi[i] = Ts[i] + lapse[i] - (float)(sum[band[i]] / math.max(wsum[band[i]], 1e-9));
+            for (int pass = 0; pass < ThermalSmoothPasses; pass++)
+            {
+                for (int i = 0; i < n; i++)
+                {
+                    float s = phi[i]; int c = 1;
+                    for (int k = adj.start[i]; k < adj.start[i + 1]; k++) { s += phi[adj.nb[k]]; c++; }
+                    tmp[i] = s / c;
+                }
+                System.Array.Copy(tmp, phi, n);
+            }
+            float perKkm = 1000f / R;   // K per radian → K per 1000 km
+            for (int i = 0; i < n; i++)
+            {
+                float3 p = sp[i];
+                float3 e = GeographicEast(p);
+                float3 nth = math.cross(e, p);
+                double sxx = 0, sxy = 0, syy = 0, bx = 0, by = 0;
+                for (int k = adj.start[i]; k < adj.start[i + 1]; k++)
+                {
+                    int j = adj.nb[k];
+                    float3 d = sp[j] - p;
+                    double x = math.dot(d, e), y = math.dot(d, nth), dh = phi[j] - phi[i];
+                    double wgt = 1.0 / math.max(x * x + y * y, 1e-12);
+                    sxx += wgt * x * x; sxy += wgt * x * y; syy += wgt * y * y; bx += wgt * x * dh; by += wgt * y * dh;
+                }
+                double det = sxx * syy - sxy * sxy;
+                float gE = 0f, gN = 0f;
+                if (det > 1e-20) { gE = (float)((syy * bx - sxy * by) / det) * perKkm; gN = (float)((sxx * by - sxy * bx) / det) * perKkm; }
+                float lat = math.degrees(math.asin(math.clamp(p.y, -1f, 1f)));
+                float ramp = math.clamp(lat / 15f, -1f, 1f) * spinSign;
+                // circling: the gradient turned clockwise (north → east) in the north, about the warm low
+                float vE = ThermalWindGain * (ramp * gN + ThermalConvShare * gE);
+                float vN = ThermalWindGain * (-ramp * gE + ThermalConvShare * gN);
+                float3 ws = vE * e + vN * nth;
+                wind[i] += ws.x * ax + ws.y * ay + ws.z * az;
+                uplift[i] = math.clamp(uplift[i] + ThermalUpliftPerK * phi[i], -1f, 1.5f);
             }
         }
 

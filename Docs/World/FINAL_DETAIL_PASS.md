@@ -1066,6 +1066,94 @@ Open, for the gameplay climate's design:
 4. **What a climate change may alter,** beyond runoff and ice: vegetation, sea level (and so the coastline view),
    and whether the formation climate is ever recomputed (no, so far: it is the terrain's history).
 
+### 5.1.7 Climate against Earth: dry ground, and what is still missing (Experimental, 2026-12-13)
+
+Measured against 43 stations on the Earth baseline (`EarthImport.ClimateCheck`, EARTH_BASELINE.md §5): rms error of
+the annual mean temperature (moved to the station's height at 6.5 K/km) and of log10 annual precipitation.
+
+| Change | rms T | rms log10 P |
+|---|---|---|
+| Before (Earth target 14 °C) | 5.85 K | 0.677 |
+| Earth's target as the sea-level mean, 15.5 °C (an import setting, not physics) | 5.32 K | 0.671 |
+| + dry-ground warming (kept) | **5.18 K** | **0.671** |
+
+**Dry ground is warmer (kept).** A surface that can't evaporate must give its net radiation to the air as sensible
+heat, which needs a warmer surface: ΔT = Rn·(1 − EF)·r_a/(ρc_p), with Rn = 0.5 × sunlight − 100 W/m², EF =
+precipitation / potential evaporation (≤ 1), r_a/(ρc_p) = 0.04 K per W/m² (50 s/m). Applied to land after the
+precipitation is known, like the lapse rate (a surface diagnostic; the column's balance is unchanged). +2–3 K in the
+deserts now, more once they are dry. 0.07 overshoots the stations.
+
+**Tried and dropped:**
+
+- **Rain only from nearly saturated air** (efficiency rising with relative humidity): it dried the Amazon and the
+  Congo (hot air needs so much water to saturate that rainforests read as dry) and moved rain onto mountains; the
+  deserts didn't change (rainfall 0.677 → 0.70–1.18). The deserts' air isn't dry in the model: they are too cold and
+  too well supplied.
+- **Lower land heat capacity:** no effect on annual means (it only changes the seasons).
+- **Weaker heat diffusion everywhere:** continents get their seasons (Yakutsk January −28 to −40 °C, Riyadh July
+  30–35 °C) but the tropics overheat (Manaus 36–40 °C) and the poles freeze; scores worse (6.0–7.9 K).
+
+**Built, switched off: land–sea circulation** (`ThermalCirculation`, gain 0). Each season a place warmer than its
+latitude's sea-level mean is low pressure, a colder one high pressure (smoothed ~700 km); the wind circles the anomaly
+(cyclonic about lows, fading to the equator) and drifts toward the lows, air rises over lows and sinks over highs:
+monsoons, the subtropical highs that dry the west coasts, the winter highs over cold continents. On Earth it barely
+helps (rainfall 0.649 at gain 2, temperature worse), because there is no summer heat low to drive it (below). Switched on
+with the seasonal split (§5.1.8).
+
+**What Earth says is missing (Open, needs a decision):**
+
+1. **Land–sea temperature contrast.** The temperature diffusion (0.33 W/m²/K on the unit sphere) exchanges heat
+   between land and the ocean beside it ~6× faster than land radiates at continental scales (~1000 km), so continents
+   are clamped to the surrounding ocean: summers far too cool (Riyadh July 27 °C vs 35.5, Phoenix 23 vs 34.5), winters
+   too mild (Yakutsk January −21 vs −39), no monsoon lows, mild Siberia. The diffusion does carry the pole-ward heat
+   the zonal pattern needs, so it can't simply be weakened. Candidate: split the atmosphere's transport into a
+   zonal-mean (pole-ward) diffusion at the current strength and a weak local one, plus heat carried by the wind
+   (warm maritime west coasts, cold continental east sides). Then the land–sea circulation above can work.
+2. **North Atlantic too cold** (55° N 20° W 6.9 °C vs 10.5; sea ice half the year in the Norwegian Sea, which is
+   8 °C): London is ~7 K cold in every season. The overturning's heat doesn't reach the far north (§5.1.6).
+3. **Eastern-boundary upwelling missing:** the equatorial Pacific cold tongue is 30 °C (Earth 24), Benguela 21.5
+   (18), California 19 (17); this also keeps the west-coast deserts (Lima, Atacama, Namib) wet.
+4. **Antarctic summer too warm** (Vostok warmest month −9 °C vs −32): too little reflected or too much heat carried in.
+5. **Orographic spikes:** air reaching a high, cold vertex rains out its whole excess (Mexico City 9–14 m/yr).
+
+### 5.1.8 Seasonal transport split and land–sea winds (Experimental, 2026-12-13)
+
+Follows item 1 of §5.1.7. Earth station scores (`EarthImport.ClimateCheck`, rms temperature / rms log10 rainfall):
+
+| Setting | rms T | rms log10 P |
+|---|---|---|
+| §5.1.7 state (one diffusion, no land–sea winds) | 5.18 K | 0.671 |
+| Zonal split: band-mean diffusion + local share 0.3 / 0.15 / 0.05 | 6.02 / 6.76 / 8.65 K | 0.686 / 0.701 / 0.703 |
+| Seasonal split, share 0.5 / 0.3 / 0.2 / 0.1 / 0.05 | 5.13 / 5.39 / 5.66 / 6.40 / 8.45 K | 0.651 / 0.648 / 0.642 / 0.634 / 0.645 |
+| **Seasonal split 0.5 + land–sea winds gain 2 (kept)** | **5.01 K** | **0.623** |
+
+**Tried and dropped: zonal split.** The diffusion split into a pole-ward part acting on latitude-band means (60
+bands) and a weak local part. Seasons became continental (Yakutsk July 27 °C, January −36; Riyadh July 34), but land's
+yearly means fell far too low (Phoenix annual 6 °C, Moscow −10) and Manaus overheated. On Earth the atmosphere does
+move heat between land and the ocean beside it over a year (the Sahara loses more to space than it absorbs and is kept
+warm by the air); only on seasonal time scales is land on its own. Code removed.
+
+**Kept: seasonal split** (`SeasonalSplit`, `SeasonalTransportShare` 0.5). The yearly-mean steady state is spread by
+the full diffusion; each month's departures from it by half of it. The implicit matrix carries the weak part, and the
+rest acts on the steady state as a fixed source. Updating that source from each simulated year's mean instead
+overshoots year on year below a share of about 0.5 (at 0.1, Yakutsk +73 °C), so the anchor is the steady state.
+Shares below 0.5 lengthen the continental seasons further (0.05: Yakutsk −38 / +37 °C) but let North American winter
+snow run away (Denver annual −23 °C), so 0.5 it is.
+
+**Kept: land–sea winds on** (`ThermalWindGain` 2, §5.1.7). With the larger seasonal contrast they help a little:
+Beijing 146 → 331 mm (570), New York 407 → 1336 (1200), Phoenix 725 → 267 (200), Yakutsk 141 → 420 (240).
+
+**Generated planets** (formation climate rerun in memory, saves unchanged; `SeedSurvey.ClimateCheck`): all three
+types run. Rain on land falls: Earth-like 1618 874 → 813 mm, Dry cold 4242 342 → 229, Wet hot 7777 804 → 524; the
+wettest spots soften (land p99 3852 → 3370, 5497 → 3203, 14016 → 7408 mm). Global rain is calibrated and unchanged.
+Climate time unchanged (~15 s on Earth).
+
+**Still wrong on Earth** (unchanged by this step): no Indian monsoon (Delhi 106 mm vs 800, Mumbai 393 vs 2200);
+hot deserts wet and cool (Riyadh 593 mm, annual 21 °C vs 26.5; In Salah 271 vs 15); the far North Atlantic cold
+(Bergen annual 2 °C vs 8); Lima and the Atacama warm and wet (no upwelling); Mexico City's orographic spike (8.9 m).
+These are now mainly about where rain falls (subsidence over the subtropical highs, moisture reaching the monsoon
+lows) and the ocean, not the atmosphere's heat transport.
+
 ### 5.2 Surface look from orbit (Experimental, 2026-12-11; view only)
 
 **Problem.** After version 3 the coastlines no longer followed the mesh, but land still looked blobby: colour came only

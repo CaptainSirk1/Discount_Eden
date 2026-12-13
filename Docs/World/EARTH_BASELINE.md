@@ -89,6 +89,14 @@ measured planet), rendering cost.
 
 ## 5. What Earth shows about the climate (2026-12-13)
 
+**Station check** (`EarthImport.ClimateCheck`, from scripts): reruns the Earth world's formation climate with the
+current code and compares 43 stations' annual mean temperature (moved to the station's height) and precipitation
+(rounded climate normals, good to ~1 °C and ~15%). Scores: rms temperature error, rms log10 precipitation error
+(0.3 = a factor of 2). After the first fixes (FINAL_DETAIL_PASS.md §5.1.7): **5.18 K, 0.671** (from 5.85 K, 0.677).
+The Earth world's target temperature is now 15.5 °C, the mean at sea level the climate model expects.
+
+The table below is from before those fixes.
+
 Global totals match; the regional pattern doesn't. Formation climate at sample points:
 
 | Place | Model | Earth |

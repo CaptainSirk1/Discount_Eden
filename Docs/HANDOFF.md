@@ -58,7 +58,11 @@ next, and practical notes.
 0. **Earth baseline** (`Docs/World/EARTH_BASELINE.md`, built 2026-12-13, uncommitted): the saved world "Earth (measured
    baseline)" from ETOPO relief and Seton sea-floor ages, measured mode in the pipeline. Its climate confirms the
    items below on real geography: subtropical deserts far too wet and cool, no monsoon, high latitudes too dry,
-   Western Europe ~7 °C too cold; global rain and land rain match Earth. Use it as the reference for the climate work.
+   Western Europe ~7 °C too cold; global rain and land rain match Earth. Use it as the reference for the climate work:
+   `EarthImport.ClimateCheck` scores 43 stations (now 5.01 K / 0.623 log10 P). First fixes and the diagnosis
+   are in FINAL_DETAIL_PASS.md §5.1.7; the seasonal transport split and land–sea winds in §5.1.8. Remaining: no
+   Indian monsoon, wet hot deserts (rain placement: subtropical subsidence, monsoon moisture), cold far North
+   Atlantic, no upwelling, orographic spikes.
 1. **Hot deserts and closed basins** (§6.3, "Arid land and closed basins", measured 2026-12-13): rain on land and
    total drylands are now Earth-like, but hyper-arid and arid land is a third to a half of Earth's (half the dry land
    is polar desert), and dry land drains nowhere less often (~22 % vs ~50 %). Candidates: a stronger subtropical dry

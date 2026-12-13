@@ -576,16 +576,16 @@ namespace PlanetGen.Surface.Detail
             return sum * perDegreeMonth + sub;
         }
 
-        /// <summary>The surface the water flows over, at each vertex, km. Version 5: the elevation function itself (base,
-        /// profiles and grain detail) evaluated at the vertex with the detail octaves the mesh resolves (finest wavelength
-        /// ≈ 2 × the vertex spacing), so rivers follow the terrain as drawn: on worn-down continents the grain's long
-        /// octaves (~100 m) decide the drainage, and without them the per-vertex base drains radially (FINAL_DETAIL_PASS.md
-        /// §6.3, seed survey). Version 4: the per-vertex base plus profiles.</summary>
         /// <summary>Measured planets: the share of a vertex's area that must be open sea in the raster for the vertex
         /// to count as sea in the routing, and the height it then takes (km, just below the raster's datum).</summary>
         public static float MeasuredMarineShare = 0.3f;
         const float MeasuredSeaKm = -0.01f;
 
+        /// <summary>The surface the water flows over, at each vertex, km. Version 5: the elevation function itself (base,
+        /// profiles and grain detail) evaluated at the vertex with the detail octaves the mesh resolves (finest wavelength
+        /// ≈ 2 × the vertex spacing), so rivers follow the terrain as drawn: on worn-down continents the grain's long
+        /// octaves (~100 m) decide the drainage, and without them the per-vertex base drains radially (FINAL_DETAIL_PASS.md
+        /// §6.3, seed survey). Version 4: the per-vertex base plus profiles.</summary>
         public static float[] Elevation(GeologicalSnapshot s, ElevationInputs ei, TerrainSettings terrain)
         {
             var e = new float[ei.VertexCount];
