@@ -82,6 +82,7 @@ Shader "PlanetGen/SurfaceNatural"
             float _ReliefNoon, _Cover, _ShelfTint, _SeaIceStored;
             StructuredBuffer<float4> _NvClimate;  // final planet, per vertex: formation climate (mean K, warmest month K, precipitation mm/yr, ice fraction)
             StructuredBuffer<float> _NvWater;     // hydrology phase B, per vertex: Hydrology.WaterCodes (land, sea, lake level km, dry)
+            StructuredBuffer<float> _NvSalt;      // per vertex: Hydrology.SaltLevels (salt-pan level km around terminal lakes and in dry basins, else −1e6)
             float _Lakes;
             // ocean mist
             float _Mist, _SteamSea, _MistLevel, _MistFreq, _MistPhase;
@@ -255,6 +256,18 @@ Shader "PlanetGen/SurfaceNatural"
                 return cover;
             }
 
+            // Salt pan of a closed basin, around its terminal lake or on a dry floor (Hydrology.SaltLevelKm's twin): the highest pan level among the triangle's
+            // vertices, falling 0.5 km toward vertices outside the basin. Returns the cover 0…1 where the elevation is below it.
+            float SaltPan(uint t, float3 w, float hKm)
+            {
+                float a = _NvSalt[_EvTri[t * 3]], b = _NvSalt[_EvTri[t * 3 + 1]], c = _NvSalt[_EvTri[t * 3 + 2]];
+                float L = max(a, max(b, c));
+                if (L <= -5e5) return 0.0;
+                float m = dot(float3(a > -5e5, b > -5e5, c > -5e5), w);
+                L -= 0.5 * (1.0 - m);
+                return saturate((L - hKm) / 0.06 + 0.5);
+            }
+
             // Abiotic surface cover from the formation climate (final planets): bare rock on slopes and ridges,
             // sediment in the lowlands, sand seas where it is dry and flat, darker damp ground where it is wet, snow
             // where the warmest month stays below freezing at the pixel's own height, and glaciers. No vegetation:
@@ -288,6 +301,22 @@ Shader "PlanetGen/SurfaceNatural"
                 float sandy = (1.0 - humid) * saturate(1.0 - slope / 0.012) * saturate(0.6 - ridge) * saturate(0.75 + 0.6 * nB);
                 float3 low = lerp(lerp(sediment, damp, humid), sand, sandy);
                 float3 c = lerp(low, fresh, bare);
+                // salt flats: the shores of terminal lakes and floors of dry closed basins, crusted by evaporating
+                // floodwater (hydrology phase B; the lake's water is drawn over it).
+                // Bright halite where it is thick, greyer and tan where mud and gypsum mix in; a darker damp fringe
+                [branch] if (_Lakes > 0.5)
+                {
+                    // flat floors only: on slopes the old shorelines are terraces, not crust
+                    float pan = SaltPan(t, w, hKm) * saturate(2.0 - slope / 0.01);
+                    if (pan > 0.0)
+                    {
+                        // tan-grey mud and gypsum to white halite, patchy; relative to the local ground so it stays in key
+                        float3 crust = lerp(float3(0.40, 0.38, 0.34), float3(0.66, 0.65, 0.62), saturate(0.45 + 0.5 * nB + 0.35 * nA));
+                        float fringe = pan * (1.0 - pan) * 4.0;
+                        c = lerp(c, crust, pan);
+                        c *= 1.0 - 0.25 * fringe;
+                    }
+                }
                 // cold ground: frost-shattered and little oxidised (the reds and oranges of iron oxides form faster where
                 // it is warm), so greyer, a little lighter; a mild effect, the rock still dominates
                 float meanC = cl.x - 273.15 - 6.5 * dh;

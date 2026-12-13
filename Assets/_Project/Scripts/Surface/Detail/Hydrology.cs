@@ -320,6 +320,64 @@ namespace PlanetGen.Surface.Detail
             return sea ? math.max(L, seaKm) : L;
         }
 
+        /// <summary>Depth (km) of the salt pan above a dry basin's lowest vertex: the floor that ephemeral floods level
+        /// and evaporation crusts (Uyuni, the Bonneville flats). At ~150 km spacing a vertex's height is already an
+        /// average over the basin floor, so the pan is shallow.</summary>
+        public const float SaltPanDepthKm = 0.1f;
+        /// <summary>Runoff factor of the wetter climate that sets a terminal lake's high stand: the level its salt flats
+        /// reach (the floor it floods in wet periods and leaves crusted as it shrinks, like Lake Bonneville's floor
+        /// around the Great Salt Lake). Twice the formation runoff (Experimental).</summary>
+        public const float HighStandRunoffFactor = 2f;
+
+        /// <summary>Per depression, the lake level (km) under <see cref="HighStandRunoffFactor"/> times the formation
+        /// runoff, by the same balance as the lakes (NaN where none). Costs one elevation evaluation per vertex.</summary>
+        public static float[] HighStandKm(GeologicalSnapshot s, TerrainDescriptors d, ElevationInputs ei, TerrainSettings terrain)
+        {
+            if (d == null || !d.header.hasHydrology) return null;
+            return Derive(s, d, ei, terrain, d.header.hydroSeaLevelKm, runoffScale: HighStandRunoffFactor).lakeLevelKm;
+        }
+
+        /// <summary>Per-vertex salt-pan level (km) for the view (FINAL_DETAIL_PASS.md §6.3 phase B, salt flats). Salt
+        /// gathers only where water leaves by evaporation: around a terminal lake, up to its high stand (highStandKm, per
+        /// depression; the lake's own level without it); in a dry depression, its lowest vertex's height plus
+        /// <see cref="SaltPanDepthKm"/>. Both at most the spill level. Open lakes are fresh: no pan. Elsewhere
+        /// <see cref="DryCode"/>. Null without hydrology. baseKm: each vertex's elevation in the view.</summary>
+        public static float[] SaltLevels(TerrainDescriptors d, float[] baseKm, float[] highStandKm)
+        {
+            if (d == null || !d.header.hasHydrology || d.hydroDepression == null) return null;
+            int n = d.hydroDepression.Length, D = d.depressionKind.Length;
+            var level = new float[D];
+            for (int k = 0; k < D; k++)
+            {
+                float L = d.depressionLakeKm[k], H = highStandKm != null && k < highStandKm.Length ? highStandKm[k] : float.NaN;
+                level[k] = d.depressionKind[k] == (byte)DepressionKind.Terminal ? (float.IsNaN(H) ? L : math.max(L, H))
+                         : d.depressionKind[k] == (byte)DepressionKind.Dry ? float.MaxValue : DryCode;
+            }
+            for (int v = 0; v < n; v++)
+            {
+                int k = d.hydroDepression[v];
+                if (k >= 0 && d.depressionKind[k] == (byte)DepressionKind.Dry) level[k] = math.min(level[k], baseKm[v] + SaltPanDepthKm);
+            }
+            var s = new float[n];
+            for (int v = 0; v < n; v++)
+            {
+                int k = d.hydroDepression[v];
+                s[v] = k >= 0 && level[k] > 0.5f * DryCode ? math.min(level[k], d.depressionSpillKm[k]) : DryCode;
+            }
+            return s;
+        }
+
+        /// <summary>Salt-pan level (km) at a point of a triangle (the shader's twin, SurfaceNatural.shader SaltLevelKm):
+        /// the highest pan level among its vertices, falling by <see cref="ShoreFadeKm"/> toward vertices outside the
+        /// basin; <see cref="DryCode"/> if none. The pan lies where the elevation is below it.</summary>
+        public static float SaltLevelKm(float a, float b, float c, float3 w)
+        {
+            float L = math.max(a, math.max(b, c));
+            if (L <= 0.5f * DryCode) return DryCode;
+            float m = (a > 0.5f * DryCode ? w.x : 0f) + (b > 0.5f * DryCode ? w.y : 0f) + (c > 0.5f * DryCode ? w.z : 0f);
+            return L - ShoreFadeKm * (1f - m);
+        }
+
         /// <summary>Whether a water code is a lake level (a lake's depression or its ring).</summary>
         public static bool IsLake(float x) => x > 0.5f * DryCode && x < 0.5f * SeaCode;
 
@@ -345,7 +403,7 @@ namespace PlanetGen.Surface.Detail
 
         /// <summary>Runs the formation climate's water over the stored graph at sea level seaKm.</summary>
         public static Field Derive(GeologicalSnapshot s, TerrainDescriptors d, ElevationInputs ei, TerrainSettings terrain, float seaKm,
-                                   MeshAdjacency adj = null, float[] elevKm = null)
+                                   MeshAdjacency adj = null, float[] elevKm = null, float runoffScale = 1f)
         {
             int n = s.VertexCount;
             float R = s.header.physicalRadiusKm;
@@ -373,7 +431,7 @@ namespace PlanetGen.Surface.Detail
                 float pet = PetMm(T, Tw, Tc, h.hydroPetMmPerDegreeMonth, terrain.version >= 5);
                 float q = Runoff(P, pet, h.hydroBudykoW);
                 float ice = d.climateIceFraction != null ? d.climateIceFraction[i] : 0f;
-                f.runoffMmYr[i] = math.lerp(q, P, math.saturate(ice));
+                f.runoffMmYr[i] = runoffScale * math.lerp(q, P, math.saturate(ice));
                 lakeNet[i] = h.hydroOpenWaterPetFactor * pet - P;
             }
 

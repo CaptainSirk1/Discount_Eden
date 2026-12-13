@@ -1612,7 +1612,28 @@ triangles). Rendered from orbit: terminal and open lakes show with turquoise sha
 - On near-flat lowland, shores (lake and sea alike) follow the smooth base's polygonal contours, visible as straight
   edges; the terrain function's, not the water's (§7 coastlines).
 - Lakes are the formation climate's; gameplay lake levels are later work.
-- Salt flats in dry basins are not drawn yet (§5.2; visible from orbit, so they qualify).
+- Salt flats: built 2026-12-13, below.
+
+**Salt flats (built 2026-12-13, Experimental).** Salt gathers only where water leaves a basin by evaporation, so
+open lakes (with an outlet) count as fresh and get none; terminal lakes count as saline. Their flats are the floor a
+lake floods in wetter periods and leaves crusted as it shrinks (Lake Bonneville's floor around the Great Salt Lake),
+so they reach a **high stand**, not the rim:
+- `Hydrology.HighStandKm`: the lake level from the same balance (`Derive`) with `HighStandRunoffFactor` (2) times
+  the formation runoff, at most the spill level. Computed when the view is built, not stored (one elevation
+  evaluation per vertex: **~4.2 s per planet load**, measured on seed 4242).
+- `Hydrology.SaltLevels` gives each vertex of a terminal lake's depression that high stand (a `Dry` depression, which
+  the Budyko rule never produces today since some runoff always arrives: its floor + `SaltPanDepthKm`, 0.1 km). The
+  view uploads it as `_NvSalt`; the pan level fades by 0.5 km toward vertices outside the basin, like the lakes
+  (`Hydrology.SaltLevelKm` and the shader's `SaltPan` are twins).
+- Drawn in the surface cover where the elevation is below the pan level, on gentle slopes only (fading out between
+  1 % and 2 %: on slopes old shorelines are terraces, not crust): patchy tan-grey mud and gypsum to white halite, a
+  darker damp fringe. Lake water is drawn over it; snow covers it.
+- Seed 4242 (dry cold, 2,000 Myr): 50 terminal lakes, 46 rise at the high stand (mean 46 m), 5 to their spill; the
+  band between lake and high stand covers ~584,000 km² (33 vertices). It shows as a grey-white rim around the largest
+  terminal lake.
+- Open: what sets salinity beyond closed/open (salt supply from evaporite or volcanic rock, groundwater, age of
+  closure, wind) is not modelled; the high-stand factor is a placeholder for the climate's past variability. A wetter
+  gameplay climate can raise a lake over its flats (gameplay lake levels, later).
 
 #### Phase C: valley carving (elevation function version 5) — deferred (orbital visibility rule, 2026-12-12)
 

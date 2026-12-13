@@ -609,7 +609,7 @@ namespace PlanetGen.Surface
                             ReliefNoonId = Shader.PropertyToID("_ReliefNoon"), CoverId = Shader.PropertyToID("_Cover"),
                             ShelfTintId = Shader.PropertyToID("_ShelfTint"), NvClimateId = Shader.PropertyToID("_NvClimate"),
                             SeaIceStoredId = Shader.PropertyToID("_SeaIceStored"),
-                            NvWaterId = Shader.PropertyToID("_NvWater"), LakesId = Shader.PropertyToID("_Lakes"),
+                            NvWaterId = Shader.PropertyToID("_NvWater"), NvSaltId = Shader.PropertyToID("_NvSalt"), LakesId = Shader.PropertyToID("_Lakes"),
                             CrackFreqId = Shader.PropertyToID("_CrackFreq"), MagmaDetailId = Shader.PropertyToID("_MagmaDetail"),
                             SeamId = Shader.PropertyToID("_Seams");
 
@@ -951,7 +951,7 @@ namespace PlanetGen.Surface
                     _nvClimate = Buffer(c, 16);
                 }
                 // phase B: lakes, and dry basins below sea level, from the stored hydrology
-                _nvWater?.Release(); _nvWater = null;
+                _nvWater?.Release(); _nvWater = null; _nvSalt?.Release(); _nvSalt = null;
                 if (fd != null && fd.header.hasHydrology && fd.hydroDepression.Length == n)
                 {
                     var hb = new float[n];
@@ -961,6 +961,13 @@ namespace PlanetGen.Surface
                     System.Array.Copy(codes, w, n);
                     w[n] = Detail.Hydrology.LandCode;
                     _nvWater = Buffer(w, 4);
+                    var salt = new float[n + 1];
+                    // salt flats up to each terminal lake's high stand (one elevation evaluation per vertex, ~2–3 s)
+                    var high = _planet != null && _planet.FinalSnapshot != null
+                        ? Detail.Hydrology.HighStandKm(_planet.FinalSnapshot, fd, v2, Terrain) : null;
+                    System.Array.Copy(Detail.Hydrology.SaltLevels(fd, hb, high), salt, n);
+                    salt[n] = Detail.Hydrology.DryCode;
+                    _nvSalt = Buffer(salt, 4);
                 }
             }
         }
@@ -992,7 +999,7 @@ namespace PlanetGen.Surface
         }
 
         ComputeBuffer _evSegA, _evSegB, _evTriStart, _evTriSeg, _evDummy4, _evDummy16;
-        ComputeBuffer _evVertBase, _evBaseGrad, _evTri, _evTriNb, _nvColor, _nvClimate, _nvWater;
+        ComputeBuffer _evVertBase, _evBaseGrad, _evTri, _evTriNb, _nvColor, _nvClimate, _nvWater, _nvSalt;
         [System.NonSerialized] Detail.TerrainDescriptors _nvClimateSrc;
         [System.NonSerialized] Detail.ElevationInputs _evInputs;
 
@@ -1010,7 +1017,7 @@ namespace PlanetGen.Surface
             _evSegA = _evSegB = _evTriStart = _evTriSeg = null; _evInputs = null;
             _evVertBase = _evBaseGrad = _evTri = _evTriNb = _nvColor = null;
             _nvClimate?.Release(); _nvClimate = null; _nvClimateSrc = null;
-            _nvWater?.Release(); _nvWater = null;
+            _nvWater?.Release(); _nvWater = null; _nvSalt?.Release(); _nvSalt = null;
         }
 
         void BindFeatureBuffers(Material mat)
@@ -1031,6 +1038,7 @@ namespace PlanetGen.Surface
             mat.SetBuffer(NvColorId, tris && _nvColor != null ? _nvColor : _evDummy4);
             mat.SetBuffer(NvClimateId, on && _nvClimate != null ? _nvClimate : _evDummy16);
             mat.SetBuffer(NvWaterId, on && _nvWater != null ? _nvWater : _evDummy4);
+            mat.SetBuffer(NvSaltId, on && _nvSalt != null ? _nvSalt : _evDummy4);
         }
 
         void DestroyView()
