@@ -1154,6 +1154,40 @@ hot deserts wet and cool (Riyadh 593 mm, annual 21 °C vs 26.5; In Salah 271 vs 
 These are now mainly about where rain falls (subsidence over the subtropical highs, moisture reaching the monsoon
 lows) and the ocean, not the atmosphere's heat transport.
 
+### 5.1.9 Rain placement (Experimental, 2026-12-13)
+
+Earth station scores after §5.1.8: 5.01 K / 0.623. Diagnostics (`FormationClimate.DiagRain`, `DiagRh`: per season,
+rain from the background rate, from climbing and from supersaturation, plus uplift and relative humidity) showed
+where desert rain comes from:
+
+- **Slopes.** About half of the rain at Riyadh, Alice Springs and Windhoek came from air climbing gentle plateau
+  slopes, which rained whatever the air's humidity.
+- **Background rain in neutral or weakly sinking air** at Timbuktu and In Salah.
+- **India and East Asia sink all year.** The latitude bands keep Delhi in sinking air even in summer (uplift −0.75)
+  and Shanghai and Tokyo at −1; the land–sea uplift is too weak to overturn that.
+
+**Kept: slope rain needs humid air** (`ClimbRh0` 0.7): none below 70 % relative humidity, the full rate at
+saturation. Earth: **4.94 K / 0.613**. Riyadh 593 → 300 mm (Earth 100), Alice Springs 894 → 483 (280), Windhoek
+868 → 666 (360). Generated planets: rain on land 813 → 786 mm (Earth-like 1618), 229 → 211 (Dry cold 4242), 524 → 506
+(Wet hot 7777); the wettest land (p99) 3370 → 2869 mm on 1618.
+
+**Tried and dropped:**
+
+- **Drier sinking air** (background rain under full sinking cut by 90–100 % instead of 70 %): Cairo and Los Angeles
+  dry correctly, but Shanghai, Sydney and Perth (sinking all year in the model) dry out too; the hot deserts barely
+  change, since their rain wasn't from sinking air (0.623 → 0.645–0.780).
+- **Stronger land–sea uplift** (0.1–0.2 per K): India barely changes (Delhi 113 → 176 mm), interior North America
+  gets wetter (Chicago 628 mm at 0.2); no net gain.
+- **Rain belt by longitude.** Each 10° sector's own warmest latitude, at sea level, with hot land counted where a
+  cell is at least a quarter land. On Earth the belt still moves at most ~10° north in northern summer (the
+  tropical ocean, 2–3 °C too warm (§5.1.7), stays the warmest belt), so India stays dry; the score doesn't improve
+  (0.620–0.630). Code removed.
+
+**What a monsoon still needs** (Open): Delhi gets 113 mm (Earth 800), Mumbai 407 (2200), Shanghai 187 (1200). The
+model has no way to move the rain belt over a continent in summer while its tropical oceans are too warm. Candidates,
+in order: cooler tropical seas (upwelling and the cold tongue, §5.1.7 item 3), then a rain belt that follows where
+moist air converges (the land–sea winds' convergence) rather than the warmest latitude.
+
 ### 5.2 Surface look from orbit (Experimental, 2026-12-11; view only)
 
 **Problem.** After version 3 the coastlines no longer followed the mesh, but land still looked blobby: colour came only

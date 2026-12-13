@@ -129,6 +129,16 @@ namespace PlanetGen.Surface.Detail
         /// coastal range takes ~10% of the moisture flux (Western Ghats ~5–10%); 0.5 (to 2026-12-12) gave coastal
         /// cells 15–23 m/yr and made land wetter than the ocean.</summary>
         public const float ClimbRainPerKm = 0.1f;
+        /// <summary>Rain from air climbing a slope needs humid air (§5.1.9): none below ClimbRh0 relative humidity
+        /// (q / q_sat), rising to the full rate at saturation. Gentle desert plateaus (Arabia, central Australia,
+        /// Namibia) otherwise wring rain out of dry air.</summary>
+        public const float ClimbRh0 = 0.7f;
+        static float ClimbHumidity(float rh) => math.saturate((rh - ClimbRh0) / (1f - ClimbRh0));
+
+        /// <summary>Diagnostics (debug; set non-null before a run to fill): per season and vertex, rain from the
+        /// background rate, from climbing and from supersaturation (raw units, before calibration) and the mean uplift;
+        /// DiagRh the mean relative humidity.</summary>
+        public static float4[][] DiagRain; public static float[][] DiagRh;
         /// <summary>Dry ground is warmer (§5.1.7): land that can't evaporate gives its surface's net radiation to the air
         /// as sensible heat, which needs a warmer surface: ΔT = Rn·(1 − EF)·r_a/(ρ·c_p), with Rn the surface's net
         /// radiation (a share of the sunlight minus the net longwave loss), EF the evaporative fraction (precipitation
@@ -296,6 +306,7 @@ namespace PlanetGen.Surface.Detail
                         climb[i] = math.max(math.max(elevKm[i], sea) - hUp, 0f);
                     });
                     int steps = cycle == 0 && se == 0 ? FirstSeasonSteps : SeasonSteps;
+                    if (cycle == 1 && DiagRain != null) { DiagRain[se] = new float4[n]; if (DiagRh != null) DiagRh[se] = new float[n]; }
                     var rain = cycle == 1 ? (seasonRain[se] = new double[n]) : null;
                     var evap = cycle == 1 ? (seasonEvap[se] = new double[n]) : null;
                     for (int it = 0; it < steps; it++)
@@ -320,8 +331,15 @@ namespace PlanetGen.Surface.Detail
                             }
                             float U = uplift[i];
                             float rate = BaseRain * (1f + 1.5f * math.max(U, 0f)) * (1f - 0.7f * math.max(-U, 0f))
-                                         + math.min(ClimbRainPerKm * climb[i], 0.6f);
+                                         + math.min(ClimbRainPerKm * climb[i], 0.6f) * ClimbHumidity(q / qs);
                             float r = math.min(q * math.saturate(rate) + ExcessRain * math.max(q - qs, 0f), q);
+                            if (acc && DiagRain != null)
+                            {
+                                float rb = q * math.saturate(BaseRain * (1f + 1.5f * math.max(U, 0f)) * (1f - 0.7f * math.max(-U, 0f)));
+                                float rc = q * math.saturate(rate) - rb;
+                                DiagRain[se][i] += new float4(rb, rc, r - rb - rc, U / AverageSteps);
+                                if (DiagRh != null) DiagRh[se][i] += q / qs / AverageSteps;
+                            }
                             q -= r;
                             if (!ocean[i])
                             {
