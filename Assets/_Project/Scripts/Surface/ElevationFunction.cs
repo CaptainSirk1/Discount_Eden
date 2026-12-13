@@ -56,8 +56,11 @@ namespace PlanetGen.Surface
         /// <summary>1: base + additive relief detail (2026-12-11). 2: smoothed ocean base, feature profiles, grain-
         /// aligned detail scaled by the relief amplitude (2026-12-11). 3: the base blended smoothly inside each triangle
         /// from the vertex gradients, at a gently warped position (ElevationV3, 2026-12-11). 4: the base includes
-        /// continental erosion and margins (MarginErosion: stretched passive margins, eroded crust, sediment; 2026-12-12).</summary>
-        public const int Version = 4;
+        /// continental erosion and margins (MarginErosion: stretched passive margins, eroded crust, sediment; 2026-12-12).
+        /// 5: erosion keeps the continents' long-wavelength shape (MarginErosion.LongWave), measures time since the last
+        /// orogeny correctly (version 4 read the orogeny's date as an elapsed time), and the base adds the continents'
+        /// thermal offset (ContinentalThermal; 2026-12-12).</summary>
+        public const int Version = 5;
 
         /// <summary>Most octaves the CPU function evaluates: the lattice index stays within int range for planetary
         /// frequencies, and at 1500 km × 2^-27 the finest wavelength is ~1 cm.</summary>

@@ -608,6 +608,7 @@ namespace PlanetGen.Surface
                             DetailAlbedoId = Shader.PropertyToID("_DetailAlbedo"), BumpScaleId = Shader.PropertyToID("_BumpScale"),
                             ReliefNoonId = Shader.PropertyToID("_ReliefNoon"), CoverId = Shader.PropertyToID("_Cover"),
                             ShelfTintId = Shader.PropertyToID("_ShelfTint"), NvClimateId = Shader.PropertyToID("_NvClimate"),
+                            SeaIceStoredId = Shader.PropertyToID("_SeaIceStored"),
                             CrackFreqId = Shader.PropertyToID("_CrackFreq"), MagmaDetailId = Shader.PropertyToID("_MagmaDetail"),
                             SeamId = Shader.PropertyToID("_Seams");
 
@@ -943,7 +944,9 @@ namespace PlanetGen.Surface
                         c[i] = new float4(fd.climateTemperatureK[i],
                                           fd.climateWarmestMonthK != null ? fd.climateWarmestMonthK[i] : fd.climateTemperatureK[i],
                                           precip != null ? precip[i] : 0f,
-                                          fd.climateIceFraction != null ? fd.climateIceFraction[i] : 0f);
+                                          // land ice; on the ocean (stored sea surface) the share of the year under sea ice
+                                          fd.climateSeaIceFraction != null && fd.climateSeaSurfaceK[i] > 0f ? fd.climateSeaIceFraction[i]
+                                          : fd.climateIceFraction != null ? fd.climateIceFraction[i] : 0f);
                     _nvClimate = Buffer(c, 16);
                 }
             }
@@ -1082,6 +1085,8 @@ namespace PlanetGen.Surface
             mat.SetFloat(BaseSlopeScaleId, reliefExaggeration / Mathf.Max(_matPhysRadiusKm, 1e-3f));
             mat.SetFloat(ReliefNoonId, natural ? reliefAtNoon : 1f);
             mat.SetFloat(CoverId, natural && _nvClimate != null && _matV2 ? surfaceCover : 0f);
+            // contract 0.7.0: the climate's own sea ice is in the buffer's ice channel on ocean vertices
+            mat.SetFloat(SeaIceStoredId, FinalDetail != null && FinalDetail.header.hasSeaSurface ? 1f : 0f);
             mat.SetFloat(ShelfTintId, natural ? shelfWaterTint : 0f);
             mat.SetFloat(CrackFreqId, _matPhysRadiusKm / Mathf.Max(magmaCrackCellKm, 1f));
             mat.SetFloat(MagmaDetailId, magmaDetail);

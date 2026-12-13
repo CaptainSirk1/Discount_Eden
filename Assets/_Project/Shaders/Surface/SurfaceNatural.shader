@@ -7,7 +7,7 @@
 //     cuts across triangles instead of following them. Also bump-maps the land (surface-gradient method on
 //     screen-space derivatives; the macro relief stays in the vertex normal).
 //   - water per pixel: depth = sea level − detailed elevation. Floor seen through the water with two-way absorption,
-//     deep body colour, sky reflection, or sea ice. Sun glint (normalised Blinn-Phong, Schlick F0 = 0.02).
+//     deep body colour, sky reflection, or sea ice (final planets: per location from the formation climate). Sun glint (normalised Blinn-Phong, Schlick F0 = 0.02).
 //   - albedo texture on land: a small log-reflectance variation.
 //   - magma: while the surface solidifies (molten fraction below ~1) a chilled skin with glowing cracks (Worley cell
 //     borders); the vertex emission is redistributed, so the mean stays about the same. Molten surfaces get a mild
@@ -43,6 +43,7 @@ Shader "PlanetGen/SurfaceNatural"
         [HideInInspector] _Seams ("Primordial seams", Float) = 1
         [HideInInspector] _ReliefNoon ("Relief shading with the sun overhead (1 = as at the terminator)", Float) = 1
         [HideInInspector] _Cover ("Surface cover from the formation climate (0 = off)", Float) = 0
+        [HideInInspector] _SeaIceStored ("Sea ice from the climate (contract 0.7.0) in the climate buffer", Float) = 0
         [HideInInspector] _ShelfTint ("Sediment tint of shallow water (0 = off)", Float) = 0
         // ocean mist (Docs/Surface/ATMOSPHERE_VIEW.md), set per redraw from the climate state
         [HideInInspector] _Mist ("Mist amount", Float) = 0
@@ -78,7 +79,7 @@ Shader "PlanetGen/SurfaceNatural"
             float _BaseSlopeScale;                // version 3: relief exaggeration / planet radius km (slope of the base)
             StructuredBuffer<uint> _NvColor;      // version 3: per-vertex rock colour (Color32, sRGB), read at the warped position
             // surface look (Docs/World/FINAL_DETAIL_PASS.md §5.2)
-            float _ReliefNoon, _Cover, _ShelfTint;
+            float _ReliefNoon, _Cover, _ShelfTint, _SeaIceStored;
             StructuredBuffer<float4> _NvClimate;  // final planet, per vertex: formation climate (mean K, warmest month K, precipitation mm/yr, ice fraction)
             // ocean mist
             float _Mist, _SteamSea, _MistLevel, _MistFreq, _MistPhase;
@@ -177,6 +178,53 @@ Shader "PlanetGen/SurfaceNatural"
                 return normalize(abs(det) * n - grad);
             }
 
+            // Snow and ice tone (linear albedo) from the formation climate: fresh snow where snowfall outpaces sublimation
+            // (FormationClimate.SublimationMmYr0, falling 7%/K below 0 °C), bare blue ice where it does not (Antarctica's
+            // blue-ice areas; the cold, dry band of a frozen ocean). Sinusoidal year: the coldest month mirrors the
+            // warmest about the mean. mottle: noise about −1…1, patches the boundary.
+            float3 IceTone(float meanC, float warmC, float precip, float mottle)
+            {
+                float amp = max(warmC - meanC, 0.5);
+                float frozenYear = 1.0 - acos(clamp(-meanC / amp, -1.0, 1.0)) / UNITY_PI;   // share of the year below 0 °C
+                float subl = 150.0 * exp(0.07 * min(meanC, 0.0)) * frozenYear;                // mm/yr
+                float snowfall = max(precip, 0.0) * frozenYear;
+                float fresh = saturate(0.5 * log2(max(snowfall, 1.0) / max(subl, 1.0)) + 0.3 * mottle);
+                return lerp(float3(0.40, 0.50, 0.61), float3(0.80, 0.82, 0.86), fresh);
+            }
+
+            // Sea ice from the formation climate (final planets; replaces the planet-wide frozen switch there): f, the
+            // share of the year under ice, from the climate's sea surface (contract 0.7.0) or, for older worlds,
+            // estimated from months below −1.8 °C (FormationClimate.FreezeK); drawn is the annual mean. Where f is middling the pack is broken into floes (the marginal ice
+            // zone), where it is high it is solid; ice present only part of the year is thinner and greyer, ice that
+            // lasts the year carries snow (IceTone). Reads the climate of the ocean vertices of the triangle. Returns the
+            // ice cover 0…1 and its colour.
+            float SeaIce(float3 pd, uint t, float3 w, float fwd, out float3 col)
+            {
+                uint ia = _EvTri[t * 3], ib = _EvTri[t * 3 + 1], ic = _EvTri[t * 3 + 2];
+                float3 hv = float3(_EvVertBase[ia].w, _EvVertBase[ib].w, _EvVertBase[ic].w);
+                float3 wo = w * saturate((_SeaLevel - hv) / 0.05 + 0.5);
+                float so = wo.x + wo.y + wo.z;
+                w = so > 1e-4 ? wo / so : w;
+                float4 cl = w.x * _NvClimate[ia] + w.y * _NvClimate[ib] + w.z * _NvClimate[ic];
+                float meanC = cl.x - 273.15, warmC = cl.y - 273.15;
+                float amp = max(warmC - meanC, 0.5);
+                // the climate's own sea ice (contract 0.7.0: share of the year, from its sea surface); older worlds:
+                // estimated from the (air) temperature
+                float f = _SeaIceStored > 0.5 ? cl.w : 1.0 - acos(clamp((-1.8 - meanC) / amp, -1.0, 1.0)) / UNITY_PI;
+                float fF = _EvRadiusKm / 250.0;
+                // floe field, 250 km down to the pixel; warped so the value-noise lattice does not show as square floes
+                float3 q = pd * fF;
+                q += 0.9 * SD_Value3(q * 0.7, 505u) + 0.35 * SD_Value3(q * 2.3, 506u);
+                float nF = SD_Fbm(q, 6, 504u, fwd * fF * 1.5);
+                float conc = saturate((f - 0.15) / 0.55);
+                // floes larger than a pixel break the edge up; smaller ones average to the concentration (a grey, thinning pack)
+                float floes = saturate((1.15 * conc - (0.5 + 0.5 * nF)) / 0.2);
+                float cover = lerp(conc, floes, 0.6);
+                float thick = warmC < -1.8 ? 1.0 : saturate((f - 0.4) / 0.6);
+                col = lerp(float3(0.30, 0.35, 0.40), IceTone(meanC, warmC, cl.z, nF), saturate(0.3 + 0.7 * thick));
+                return cover;
+            }
+
             // Abiotic surface cover from the formation climate (final planets): bare rock on slopes and ridges,
             // sediment in the lowlands, sand seas where it is dry and flat, darker damp ground where it is wet, snow
             // where the warmest month stays below freezing at the pixel's own height, and glaciers. No vegetation:
@@ -210,10 +258,34 @@ Shader "PlanetGen/SurfaceNatural"
                 float sandy = (1.0 - humid) * saturate(1.0 - slope / 0.012) * saturate(0.6 - ridge) * saturate(0.75 + 0.6 * nB);
                 float3 low = lerp(lerp(sediment, damp, humid), sand, sandy);
                 float3 c = lerp(low, fresh, bare);
+                // cold ground: frost-shattered and little oxidised (the reds and oranges of iron oxides form faster where
+                // it is warm), so greyer, a little lighter; a mild effect, the rock still dominates
+                float meanC = cl.x - 273.15 - 6.5 * dh;
+                float cold = saturate(-meanC / 15.0);
+                c = lerp(c, dot(c, float3(0.3, 0.5, 0.2)) * float3(1.04, 1.03, 1.01), 0.35 * cold);
                 // permanent snow and glaciers
-                float snowT = saturate((1.0 - warmC) / 4.0 + 0.3 * nB);
+                float snowT = saturate((1.0 - warmC) / 4.0 + 0.3 * nA);   // regional noise: a fine one reads as speckle
                 float snow = max(snowT * saturate(precip / 120.0), saturate(cl.w * (1.3 + 0.5 * nA)));
-                float3 snowCol = lerp(float3(0.78, 0.8, 0.84), float3(0.62, 0.69, 0.77), saturate(cl.w));   // glacier ice bluer
+                // seasonal snow, as the annual mean: lying through the frozen part of the year where the snowfall over
+                // it outlasts sublimation (part of it: a seasonal pack loses less than an ice sheet's surface); thin on
+                // windswept slopes and crests
+                {
+                    float ampS = max(warmC - meanC, 0.5);
+                    float frozenYr = 1.0 - acos(clamp(-meanC / ampS, -1.0, 1.0)) / UNITY_PI;
+                    float sublS = 150.0 * exp(0.07 * min(meanC, 0.0)) * frozenYr;
+                    float lying = saturate((precip * frozenYr - 0.3 * sublS) / 20.0);   // ~20 mm of water as snow covers tundra
+                    // partial cover as coherent patches (drifts and bare ground at ~100–300 km, softly edged) rather than a
+                    // per-pixel blend, which let the fine relief show through as speckle; steep slopes shed it
+                    float fP = _EvRadiusKm / 150.0;
+                    float nP = SD_Fbm(pd * fP, 3, 503u, fwd * fP);
+                    // higher ground (the detail relief above the mesh's height, dh km) keeps it longer, so the patches
+                    // follow hills and valleys instead of floating like clouds
+                    float u = saturate(0.5 + 0.3 * (0.6 * nA + 0.4 * nP) - 1.5 * dh);   // noise only frays the edge
+                    float cover = frozenYr * lying * (1.0 - 0.6 * saturate(slope / 0.03 - 0.3));
+                    float seasonal = 0.85 * smoothstep(u - 0.3, u + 0.3, cover * 1.15);
+                    snow = max(snow, 0.9 * seasonal);
+                }
+                float3 snowCol = IceTone(cl.x - 273.15 - 6.5 * dh, warmC, precip, nA);
                 c = lerp(c, snowCol, snow);
                 return lerp(rock, c, _Cover);
             }
@@ -324,8 +396,16 @@ Shader "PlanetGen/SurfaceNatural"
                 }
 
                 float3 water;
-                if (_Frozen > 0.5) water = _SeaIce.rgb;
-                else
+                // sea ice: per location from the formation climate on final planets, else the planet-wide switch
+                float seaIce = _Frozen > 0.5 ? 1.0 : 0.0;
+                float3 iceCol = _SeaIce.rgb;
+                [branch] if (_Cover > 0.0 && _ElevVersion >= 2.0)
+                {
+                    float3 ic;
+                    float cov = SeaIce(pd, covT, covW, fwd, ic);
+                    seaIce = lerp(seaIce, cov, _Cover);
+                    iceCol = lerp(iceCol, ic, _Cover);
+                }
                 {
                     float3 t2 = exp(-2.0 * _Absorb.rgb * (max(dKm, 0.0) * 1000.0));
                     water = _WaterDeep.rgb * (1.0 - t2) + rock * t2 + _SkyRefl.rgb;
@@ -337,13 +417,14 @@ Shader "PlanetGen/SurfaceNatural"
                                * saturate(0.65 + 0.5 * SD_Fbm(pd * fT, 3, 503u, fwd * fT));
                     water += turb * float3(0.025, 0.045, 0.035);
                 }
+                water = lerp(water, iceCol, seaIce);
                 float3 albedo = lerp(rock, water, wet);
                 float3 nn = normalize(lerp(nl, s, wet));              // water is flat
                 float ndl = saturate(dot(nn, L)) * day;
                 float3 c = albedo * (ndl + _Ambient);
 
                 // ---- sun glint on open water (flat: sphere normal)
-                float glintW = wet * (1.0 - _Frozen);
+                float glintW = wet * (1.0 - seaIce);
                 if (glintW > 0.001)
                 {
                     float3 V = normalize(_WorldSpaceCameraPos - i.wpos);

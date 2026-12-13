@@ -35,11 +35,12 @@ namespace PlanetGen.Surface.Detail
     [Serializable]
     public class TerrainDescriptorHeader
     {
-        public const string CurrentContractVersion = "0.5.0";   // 0.3.0: formation climate; 0.4.0: seasons, orbit, ice mass balance; 0.5.0: erosion and margins   // Experimental until the detail pass is approved
+        public const string CurrentContractVersion = "0.7.0";   // 0.3.0: formation climate; 0.4.0: seasons, orbit, ice mass balance; 0.5.0: erosion and margins; 0.6.0: hydrology; 0.7.0: sea surface and sea ice   // Experimental until the detail pass is approved
         public string contractVersion = CurrentContractVersion;
         /// <summary>Older contract versions this build reads as they are: 0.5.0 only added optional sections
-        /// (hasMargins is false in a 0.4.0 file).</summary>
-        public static readonly string[] ReadableContractVersions = { "0.4.0", CurrentContractVersion };
+        /// (hasMargins is false in a 0.4.0 file); so did 0.6.0 (hasHydrology is false before it) and 0.7.0
+        /// (hasSeaSurface is false before it).</summary>
+        public static readonly string[] ReadableContractVersions = { "0.4.0", "0.5.0", "0.6.0", CurrentContractVersion };
         /// <summary>The geology this was computed from (vertex order is the geology's).</summary>
         public int vertexCount;
         public string geologyStateHash;   // GeologicalHeader.stateHash
@@ -51,10 +52,21 @@ namespace PlanetGen.Surface.Detail
         public float climateSeaLevelKm, climateMeanTempK;
         public int climateCells;
         public bool hasIce;
+        /// <summary>Contract 0.7.0: the formation climate's sea surface (climate.seaSurfaceK, climate.seaIceFraction).</summary>
+        public bool hasSeaSurface;
         /// <summary>Erosion and margins (FINAL_DETAIL_PASS.md §4.3, elevation function version 4): whether present, the
         /// sea level they were solved at (km), and the volumes moved (km³; eroded is crust, the rest bulk sediment).</summary>
         public bool hasMargins;
         public float marginSeaLevelKm, erodedKm3, depositedKm3, subductedKm3, stretchedKm3;
+        /// <summary>Hydrology (FINAL_DETAIL_PASS.md §6.3): whether present; the sea level the lakes were balanced at and
+        /// the drainage base routes reach (km); the trunk threshold (km²); breaching depth (km) and size (vertices); and
+        /// the runoff constants used (Budyko w, mm per °C-month, open-water factor), so derived discharge is
+        /// reproducible.</summary>
+        public bool hasHydrology;
+        public float hydroSeaLevelKm, hydroDrainageBaseKm, hydroTrunkKm2, hydroBreachDepthKm;
+        public int hydroBreachMinVertices;
+        public float hydroBudykoW, hydroPetMmPerDegreeMonth, hydroOpenWaterPetFactor;
+        public int depressionCount;
     }
 
     /// <summary>
@@ -92,6 +104,10 @@ namespace PlanetGen.Surface.Detail
         public float3[] climateWindMs;
         /// <summary>Land fraction under ice sheets (0 … 1); null when no ice is possible on the planet.</summary>
         public float[] climateIceFraction;
+        /// <summary>Contract 0.7.0 (header.hasSeaSurface): ocean vertices (below climateSeaLevelKm) only, 0 elsewhere:
+        /// yearly-mean sea-surface temperature, K, and the share of the year under sea ice (0 … 1). Over the ocean the
+        /// climate temperatures above are the air's.</summary>
+        public float[] climateSeaSurfaceK, climateSeaIceFraction;
 
         // ---- erosion and margins (§4.3; version 4): the geology's crust thickness stays as tectonics left it; consumers
         // that need the eroded surface add these
@@ -101,6 +117,17 @@ namespace PlanetGen.Surface.Detail
         public float[] sedimentKm;
         /// <summary><see cref="MarginType"/> of vertices near a continent's edge.</summary>
         public byte[] marginType;
+
+        // ---- hydrology (§6.3): the fixed drainage graph; catchment, discharge and trunks are derived (Hydrology.Derive)
+        /// <summary>Downstream neighbour of each vertex; −1 for sinks (ocean below the drainage base).</summary>
+        public int[] hydroReceiver;
+        /// <summary>Closed depression each vertex lies in (below its spill level), −1 = none.</summary>
+        public int[] hydroDepression;
+        /// <summary>Per depression: the rim vertex it spills to, its spill level (km), the formation lake level (km;
+        /// NaN = no lake) and its <see cref="DepressionKind"/>.</summary>
+        public int[] depressionOutlet;
+        public float[] depressionSpillKm, depressionLakeKm;
+        public byte[] depressionKind;
 
         public int VertexCount => reliefAmplitudeKm?.Length ?? 0;
 
@@ -117,8 +144,15 @@ namespace PlanetGen.Surface.Detail
                     ?? Check(climatePrecipitationSeasonMmYr, nameof(climatePrecipitationSeasonMmYr))
                     ?? Check(climatePrecipitationMmYr, nameof(climatePrecipitationMmYr)) ?? Check(climateWindMs, nameof(climateWindMs)) : null)
                 ?? (header.hasIce ? Check(climateIceFraction, nameof(climateIceFraction)) : null)
+                ?? (header.hasSeaSurface ? Check(climateSeaSurfaceK, nameof(climateSeaSurfaceK))
+                    ?? Check(climateSeaIceFraction, nameof(climateSeaIceFraction)) : null)
                 ?? (header.hasMargins ? Check(crustChangeKm, nameof(crustChangeKm)) ?? Check(sedimentKm, nameof(sedimentKm))
-                    ?? Check(marginType, nameof(marginType)) : null);
+                    ?? Check(marginType, nameof(marginType)) : null)
+                ?? (header.hasHydrology ? Check(hydroReceiver, nameof(hydroReceiver)) ?? Check(hydroDepression, nameof(hydroDepression))
+                    ?? (depressionOutlet == null || depressionSpillKm == null || depressionLakeKm == null || depressionKind == null
+                        || depressionOutlet.Length != header.depressionCount || depressionSpillKm.Length != header.depressionCount
+                        || depressionLakeKm.Length != header.depressionCount || depressionKind.Length != header.depressionCount
+                        ? "depression table does not match depressionCount" : null) : null);
         }
     }
 
@@ -168,12 +202,26 @@ namespace PlanetGen.Surface.Detail
                 w.Add("climate.precipitationMmYr", SectionType.Float, d.climatePrecipitationMmYr);
                 w.Add("climate.windMs", SectionType.Float3, d.climateWindMs);
                 if (d.header.hasIce) w.Add("climate.iceFraction", SectionType.Float, d.climateIceFraction);
+                if (d.header.hasSeaSurface)
+                {
+                    w.Add("climate.seaSurfaceK", SectionType.Float, d.climateSeaSurfaceK);
+                    w.Add("climate.seaIceFraction", SectionType.Float, d.climateSeaIceFraction);
+                }
             }
             if (d.header.hasMargins)
             {
                 w.Add("margins.crustChangeKm", SectionType.Float, d.crustChangeKm);
                 w.Add("margins.sedimentKm", SectionType.Float, d.sedimentKm);
                 w.Add("margins.type", SectionType.Byte, d.marginType);
+            }
+            if (d.header.hasHydrology)
+            {
+                w.Add("hydrology.receiver", SectionType.Int, d.hydroReceiver);
+                w.Add("hydrology.depression", SectionType.Int, d.hydroDepression);
+                w.Add("hydrology.depressions.outlet", SectionType.Int, d.depressionOutlet);
+                w.Add("hydrology.depressions.spillKm", SectionType.Float, d.depressionSpillKm);
+                w.Add("hydrology.depressions.lakeKm", SectionType.Float, d.depressionLakeKm);
+                w.Add("hydrology.depressions.kind", SectionType.Byte, d.depressionKind);
             }
             w.Write(path, Magic, FormatVersion);
         }
@@ -216,12 +264,26 @@ namespace PlanetGen.Surface.Detail
                 d.climatePrecipitationMmYr = r.Get<float>("climate.precipitationMmYr", SectionType.Float);
                 d.climateWindMs = r.Get<float3>("climate.windMs", SectionType.Float3);
                 if (d.header.hasIce) d.climateIceFraction = r.Get<float>("climate.iceFraction", SectionType.Float);
+                if (d.header.hasSeaSurface)
+                {
+                    d.climateSeaSurfaceK = r.Get<float>("climate.seaSurfaceK", SectionType.Float);
+                    d.climateSeaIceFraction = r.Get<float>("climate.seaIceFraction", SectionType.Float);
+                }
             }
             if (d.header.hasMargins)
             {
                 d.crustChangeKm = r.Get<float>("margins.crustChangeKm", SectionType.Float);
                 d.sedimentKm = r.Get<float>("margins.sedimentKm", SectionType.Float);
                 d.marginType = r.Get<byte>("margins.type", SectionType.Byte);
+            }
+            if (d.header.hasHydrology)
+            {
+                d.hydroReceiver = r.Get<int>("hydrology.receiver", SectionType.Int);
+                d.hydroDepression = r.Get<int>("hydrology.depression", SectionType.Int);
+                d.depressionOutlet = r.Get<int>("hydrology.depressions.outlet", SectionType.Int);
+                d.depressionSpillKm = r.Get<float>("hydrology.depressions.spillKm", SectionType.Float);
+                d.depressionLakeKm = r.Get<float>("hydrology.depressions.lakeKm", SectionType.Float);
+                d.depressionKind = r.Get<byte>("hydrology.depressions.kind", SectionType.Byte);
             }
             string err = d.Validate(d.header.vertexCount);
             if (err != null) throw new InvalidDataException("detail file is inconsistent: " + err);

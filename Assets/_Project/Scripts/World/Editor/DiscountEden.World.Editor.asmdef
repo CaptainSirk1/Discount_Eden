@@ -6,6 +6,7 @@
         "DiscountEden.Tectonics",
         "DiscountEden.Tectonics.Editor",
         "DiscountEden.Surface",
+        "DiscountEden.Surface.Editor",
         "Unity.Mathematics"
     ],
     "includePlatforms": [

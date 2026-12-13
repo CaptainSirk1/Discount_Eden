@@ -63,14 +63,18 @@ namespace PlanetGen.Surface.Detail
     /// 2. Temperature: an energy balance per vertex: heat capacity (ocean mixed layer, or land and sea ice), absorbed
     ///    sunlight, linear outgoing radiation, and diffusion to the neighbours, stronger in a thicker atmosphere;
     ///    stepped month by month to a repeating year, with the outgoing radiation's offset set so the global mean is
-    ///    the Surface climate's. Then − 6.5 K per km above sea level.
+    ///    the Surface climate's. The ocean has a deep layer (winter overturning, summer stratification) whose heat
+    ///    spreads over the ocean (eddies), and, once the winds are known, wind-driven gyres carry both layers' heat
+    ///    (OceanGyres). Heat and storm-moisture transport scale with the spin (TransportScale).
+    ///    Then − 6.5 K per km above sea level.
     /// 3. Circulation per season (4): rotating planets get bands of cells (count from the rotation period) centred on
     ///    the season's warmest latitude (the rainy band follows the sun; on a steeply tilted planet it reaches far
     ///    toward the poles); a tidally locked planet gets one cell from the point under the star.
     /// 4. Moisture per season: carried downwind (semi-Lagrangian) and mixed by storms (eddy diffusion, strongest in the
     ///    mid-latitude storm belts), taken up over open water, rained out where air rises or climbs; land gives water
     ///    back by evaporation from its soil (a bucket filled by rain), so wet regions pass moisture inland and dry ones
-    ///    don't; scaled to a global mean.
+    ///    don't; scaled to a global mean (Clausius–Clapeyron in the mean temperature, reduced where less than 30% of
+    ///    the planet is open, unfrozen sea by season).
     /// 5. Ice sheets from the mass balance of snow against melt and sublimation: snow = precipitation in months cold
     ///    enough; melt from positive degree-days (monthly temperature with day-to-day spread); sublimation in months below
     ///    freezing, falling with the vapour pressure; all with the elevation-lowered temperature. Ice where snow outlasts
@@ -86,17 +90,44 @@ namespace PlanetGen.Surface.Detail
         public const float SolarConstant = 1361f, LapseKPerKm = 6.5f;
         // energy balance
         public const float OlrB = 2.0f;                                 // W/m²/K
-        public const float OceanHeatCapacity = 4.0e6f * 60f;            // J/m²/K: 60 m mixed layer
+        public const float MixedLayerM = 60f;
+        public const float OceanHeatCapacity = 4.0e6f * MixedLayerM;    // J/m²/K
         public const float LandHeatCapacity = 1.5e7f;                   // J/m²/K: land, sea ice
         public const float FreezeK = 271.35f;
         public const float IceAlbedoBoost = 0.3f;                       // planetary albedo increase over snow and ice
         /// <summary>Heat diffusion at 1 bar, W/m²/K per unit-sphere Laplacian (Earth energy-balance models ≈ 0.6),
         /// scaled linearly with surface pressure (at least <see cref="MinDiffusion"/>).</summary>
         public const float Diffusion1Bar = 0.33f, MinDiffusion = 0.03f;
+        // ocean heat memory (§5.1.2): a deep layer under the mixed layer, mixed in deeply when the surface is colder
+        // (winter overturning), little when it is warmer (summer stratification); under sea ice a small flux
+        public const float DeepLayerM = 500f;
+        public const float DeepMixWinter = 15f, DeepMixSummer = 1f;   // W/m²/K
+        public const float DeepMixUnderIce = 2f;   // W/m²/K: ~2–4 W/m² of ocean heat under ice for a 1–2 K deep-surface difference, as measured under Arctic ice
+        // sea surface (§5.1.3): over the ocean the energy balance's temperature is the air (and ice surface), with an air
+        // column's heat capacity; under it the mixed layer, the sea surface, coupled to the air tightly over open water
+        // (turbulent and latent exchange) and weakly through sea ice (conduction through ~2 m of ice and snow). Cooling
+        // below FreezeK grows ice (stored as latent heat, J/m²); warming melts it before the sea warms.
+        public const float AirHeatCapacity = 1.0e7f;                    // J/m²/K
+        public const float OpenWaterCoupling = 100f, IceConductance = 2f;   // W/m²/K
+        public const float IceLatentJm3 = 3.0e8f, InitialIceM = 1f;      // latent heat of fusion per m³ of ice; start
+        /// <summary>Heat carried by ocean eddies and the overturning in the deep layer, as a lateral diffusivity over ocean neighbours
+        /// (m²/s). A first guess: on the Earth-like showcase 3e5 gives an equator of ~26 °C and annual-mean ice edges
+        /// near 64–69°N and 52–60°S, varying with the basins (§5.1.2).</summary>
+        public const float OceanDiffusivity = 3.0e5f;
+
+        /// <summary>How strongly weather moves heat and moisture for the planet's spin, relative to Earth's day: faster
+        /// spin, narrower cells and weaker poleward transport (idealised circulation models). √(rotation days),
+        /// clamped to 0.5…2; 1 for a tidally locked planet. A first guess (§5.1.2).</summary>
+        public static float TransportScale(OrbitSpin o)
+            => o.spinMode == SpinMode.TidallyLocked ? 1f : math.clamp(math.sqrt(math.max(o.RotationDays, 1e-3f)), 0.5f, 2f);
         // circulation and moisture
         public const float BaseWindMs = 7f;
         public const int FirstSeasonSteps = 240, SeasonSteps = 100, AverageSteps = 50;
-        public const float OceanUptake = 0.08f, BaseRain = 0.03f, ClimbRainPerKm = 0.5f, ExcessRain = 0.5f;
+        public const float OceanUptake = 0.08f, BaseRain = 0.03f, ExcessRain = 0.5f;
+        /// <summary>Share of the passing moisture rained out per km of climb into a cell (capped at 0.6). 0.1: a 1 km
+        /// coastal range takes ~10% of the moisture flux (Western Ghats ~5–10%); 0.5 (to 2026-12-12) gave coastal
+        /// cells 15–23 m/yr and made land wetter than the ocean.</summary>
+        public const float ClimbRainPerKm = 0.1f;
         // land evaporation from soil water (a bucket per vertex, model moisture units; ~1 unit ≈ 30 mm at Earth calibration)
         public const float SoilCapacity = 4f, LandEvapFactor = 0.6f, SoilDrainPerStep = 0.002f, FrozenSoilEvap = 0.1f;
         // storm (eddy) mixing of moisture: diffusivity at 1 bar, m²/s, peaking in the mid-latitude storm belts
@@ -132,16 +163,31 @@ namespace PlanetGen.Surface.Detail
         public sealed class Result
         {
             public float[] temperatureK, warmestMonthK, coldestMonthK, precipitationMmYr, iceFraction;   // ice null: none possible
+            /// <summary>Ocean vertices (below the climate's sea level): yearly-mean sea-surface temperature, K, and the
+            /// share of the year under sea ice (0 … 1); 0 elsewhere.</summary>
+            public float[] seaSurfaceK, seaIceFraction;
             public float4[] precipitationSeasonMmYr;
             public float3[] windMs;
+            /// <summary>Wind-driven ocean current (m/s, tangent, map frame; zero on land) and its transport streamfunction
+            /// (m³/s) (§5.1.4). Not saved: derived from the geography and the winds.</summary>
+            public float3[] oceanCurrentMs; public float[] gyreStreamM3s;
+            public long gyreMs; public float gyreCourant;
+            /// <summary>Thermohaline overturning and the upper ocean's salinity (§5.1.6); evaporation from the sea,
+            /// mm/yr. Not saved.</summary>
+            public Overturning.Result overturning; public float[] evaporationMmYr;
             public float seaLevelKm;
             public int cells;
+            /// <summary>Diagnostics: the moisture model's global mean rain (model units per step) and the factor that
+            /// turned it into mm/yr.</summary>
+            public float rawMeanRain, rainScale;
             public long insolationMs, temperatureMs, moistureMs;
         }
 
         /// <summary>Computes the formation climate on the geology's mesh. elevKm = the final elevation at the vertices
         /// (ElevationInputs.baseKm + vertexProfileKm).</summary>
-        public static Result Run(GeologicalSnapshot s, float[] elevKm, FormationClimateInputs inp)
+        /// <param name="oceanCirculation">Wind-driven gyres and the thermohaline overturning (§5.1.4, §5.1.6); off for a
+        /// quick estimate (Proceed's climate before erosion, which needs only runoff).</param>
+        public static Result Run(GeologicalSnapshot s, float[] elevKm, FormationClimateInputs inp, bool oceanCirculation = true)
         {
             var sw = System.Diagnostics.Stopwatch.StartNew();
             int n = s.VertexCount;
@@ -162,7 +208,6 @@ namespace PlanetGen.Surface.Detail
             float sea = SeaLevel(elevKm, area, inp.liquidWaterKm3);
             var ocean = new bool[n]; double oceanArea = 0;
             for (int i = 0; i < n; i++) { ocean[i] = elevKm[i] < sea; if (ocean[i]) oceanArea += area[i]; }
-            float oceanFrac = (float)(oceanArea / math.max(totalArea, 1e-9));
 
             // spin frame coordinates
             float3x3 F = o.SpinFrame();
@@ -178,7 +223,7 @@ namespace PlanetGen.Surface.Detail
             var lapse = new float[n];
             for (int i = 0; i < n; i++) lapse[i] = LapseKPerKm * math.max(elevKm[i] - sea, 0f);
             // first pass: snow cover from temperature alone (refined below once the snowfall is known)
-            var T0 = EnergyBalance(Q, ocean, lapse, adj, inp, o, null);
+            var T0 = EnergyBalance(Q, ocean, lapse, adj, inp, o, R, null, out var sst, out var seaIce);
             var Tm = new float[Months][];
             var Tann = new float[n]; var Twarm = new float[n]; var Tcold = new float[n];
             for (int m = 0; m < Months; m++) Tm[m] = new float[n];
@@ -200,7 +245,7 @@ namespace PlanetGen.Surface.Detail
             int cells = o.spinMode == SpinMode.TidallyLocked ? 1 : CellsPerHemisphere(o.RotationDays);
             float spinSign = o.retrograde ? -1f : 1f;
             float spacing = (float)math.sqrt(totalArea / n);
-            var seasonRain = new double[Seasons][];
+            var seasonRain = new double[Seasons][]; var seasonEvap = new double[Seasons][];
             var windSum = new float3[n];
             var qv = new float[n]; var qn = new float[n];
             var Ts = new float[n]; var wind = new float3[n]; var uplift = new float[n];
@@ -209,7 +254,7 @@ namespace PlanetGen.Surface.Detail
             // storm mixing: per-vertex diffusivity (spin-frame latitude shape; uniform on a locked planet), applied
             // implicitly every DiffuseEverySteps steps; a step is the time to cross one mesh spacing at BaseWindMs
             var eddyK = new float[n];
-            float kScale = EddyDiffusivity1Bar * math.clamp(inp.pressureBar, 0.1f, 3f);
+            float kScale = EddyDiffusivity1Bar * math.clamp(inp.pressureBar, 0.1f, 3f) * TransportScale(o);
             for (int i = 0; i < n; i++)
             {
                 float sl = math.clamp(sp[i].y, -1f, 1f);
@@ -239,6 +284,7 @@ namespace PlanetGen.Surface.Detail
                     });
                     int steps = cycle == 0 && se == 0 ? FirstSeasonSteps : SeasonSteps;
                     var rain = cycle == 1 ? (seasonRain[se] = new double[n]) : null;
+                    var evap = cycle == 1 ? (seasonEvap[se] = new double[n]) : null;
                     for (int it = 0; it < steps; it++)
                     {
                         bool acc = rain != null && it >= steps - AverageSteps;
@@ -253,7 +299,12 @@ namespace PlanetGen.Surface.Detail
                             }
                             float T = Ts[i];
                             float qs = math.exp(0.07f * (T - 288f));
-                            if (ocean[i]) q += (T > FreezeK ? OceanUptake : 0.1f * OceanUptake) * math.max(qs - q, 0f);
+                            if (ocean[i])
+                            {
+                                float e = (T > FreezeK ? OceanUptake : 0.1f * OceanUptake) * math.max(qs - q, 0f);
+                                q += e;
+                                if (acc) evap[i] += e;
+                            }
                             float U = uplift[i];
                             float rate = BaseRain * (1f + 1.5f * math.max(U, 0f)) * (1f - 0.7f * math.max(-U, 0f))
                                          + math.min(ClimbRainPerKm * climb[i], 0.6f);
@@ -281,8 +332,19 @@ namespace PlanetGen.Surface.Detail
             double sumRain = 0;
             for (int se = 0; se < Seasons; se++) for (int i = 0; i < n; i++) sumRain += seasonRain[se][i] * area[i];
             double meanRain = sumRain / Seasons / math.max(totalArea, 1e-9);
+            // the sea that evaporates: ocean by season, frozen sea at the moisture step's reduced uptake (0.1), so a
+            // planet whose seas are mostly frozen gets less rain in total instead of all of it on its open water
+            double openArea = 0;
+            for (int se = 0; se < Seasons; se++)
+                for (int i = 0; i < n; i++)
+                {
+                    if (!ocean[i]) continue;
+                    float Tse = (Tm[3 * se][i] + Tm[3 * se + 1][i] + Tm[3 * se + 2][i]) / 3f;
+                    openArea += area[i] * (Tse > FreezeK ? 1.0 : 0.1);
+                }
+            float openFrac = (float)(openArea / Seasons / math.max(totalArea, 1e-9));
             float target = inp.liquidWaterKm3 > 0f
-                ? EarthPrecipMmYr * math.exp(PrecipPerK * (inp.meanTempK - 288f)) * math.min(1f, oceanFrac / 0.3f) : 0f;
+                ? EarthPrecipMmYr * math.exp(PrecipPerK * (inp.meanTempK - 288f)) * math.min(1f, openFrac / 0.3f) : 0f;
             float scale = meanRain > 0 ? (float)(target / meanRain) : 0f;
             var precip = new float[n]; var precipS = new float4[n]; var windMean = new float3[n];
             for (int i = 0; i < n; i++)
@@ -290,8 +352,14 @@ namespace PlanetGen.Surface.Detail
                 var v = new float4((float)seasonRain[0][i], (float)seasonRain[1][i], (float)seasonRain[2][i], (float)seasonRain[3][i]) * scale;
                 precipS[i] = v; precip[i] = math.csum(v) / Seasons; windMean[i] = windSum[i] / Seasons;
             }
+            // evaporation from the sea, mm/yr, on the precipitation's scale (the freshwater forcing of salinity)
+            var evapMm = new float[n];
+            for (int i = 0; i < n; i++)
+                if (ocean[i]) evapMm[i] = (float)((seasonEvap[0][i] + seasonEvap[1][i] + seasonEvap[2][i] + seasonEvap[3][i]) * scale / Seasons);
             long tMoist = sw.ElapsedMilliseconds;
 
+            float3[] current = null; float[] gyrePsi = null; long gyreMs = 0; float gyreCourant = 0f;
+            Overturning.Result overturning = null;
             // second temperature pass: the reflective snow cover on land needs snowfall (dry cold land stays dark); sea
             // ice needs none. Precipitation and winds keep the first pass's temperatures.
             {
@@ -305,7 +373,20 @@ namespace PlanetGen.Surface.Detail
                         snowfall += precipS[i][m / 3] / Months * math.saturate((RainAllK - Tm[m][i]) / (RainAllK - SnowAllK));
                     cover[i] = math.saturate((float)(snowfall / SnowCoverRefMm));
                 }
-                T0 = EnergyBalance(Q, ocean, lapse, adj, inp, o, cover);
+                if (oceanCirculation) {
+                var swG = System.Diagnostics.Stopwatch.StartNew();
+                current = OceanGyres.Solve(pos, adj, ocean, windMean, spinSign * ay, o.RotationDays, R * 1000f,
+                                           MixedLayerM + DeepLayerM, out gyrePsi);
+                gyreMs = swG.ElapsedMilliseconds;
+                var fresh = new float[n];
+                for (int i = 0; i < n; i++) if (ocean[i]) fresh[i] = precip[i] - evapMm[i];
+                overturning = Overturning.Solve(pos, adj, ocean, sst, fresh, current, o.RotationDays, R * 1000f,
+                                                MixedLayerM + DeepLayerM);
+                var flow = new float3[n];
+                for (int i = 0; i < n; i++) flow[i] = current[i] + overturning.velocityMs[i];
+                T0 = EnergyBalance(Q, ocean, lapse, adj, inp, o, R, cover, out sst, out seaIce, pos, flow,
+                                   overturning.upwellingMs, overturning.abyssK, out gyreCourant);
+                } else T0 = EnergyBalance(Q, ocean, lapse, adj, inp, o, R, cover, out sst, out seaIce);
                 SurfaceTemperatures();
             }
             long tTemp2 = sw.ElapsedMilliseconds;
@@ -338,6 +419,9 @@ namespace PlanetGen.Surface.Detail
             {
                 temperatureK = Tann, warmestMonthK = Twarm, coldestMonthK = Tcold, precipitationMmYr = precip,
                 precipitationSeasonMmYr = precipS, windMs = windMean, iceFraction = ice, seaLevelKm = sea, cells = cells,
+                seaSurfaceK = sst, seaIceFraction = seaIce, oceanCurrentMs = current, gyreStreamM3s = gyrePsi,
+                gyreMs = gyreMs, gyreCourant = gyreCourant, overturning = overturning, evaporationMmYr = evapMm,
+                rawMeanRain = (float)meanRain, rainScale = scale,
                 insolationMs = tIns, temperatureMs = tTemp - tIns + (tTemp2 - tMoist), moistureMs = tMoist - tTemp
             };
         }
@@ -414,11 +498,57 @@ namespace PlanetGen.Surface.Detail
         }
 
         // ------------------------------------------------------------------ temperature
-        /// <summary>Monthly sea-level temperature per vertex, K: a repeating year of the energy balance, the outgoing
-        /// radiation's offset adjusted so the area-weighted yearly mean is inp.meanTempK.</summary>
+        /// <summary>Ocean heat transport for one month: implicit lateral diffusion of the deep layer over ocean
+        /// neighbours (cotangent weight 1/√3 per ocean–ocean edge), (a_i + c·Σ_j)·Td_i − c·Σ_j Td_j = a_i·Td_i(old), by
+        /// preconditioned conjugate gradients. Conserves the deep layer's heat; land vertices are untouched.</summary>
+        static void DiffuseOcean(MeshAdjacency adj, float[] a, bool[] ocean, float[] Td, float coef, CgWork g)
+        {
+            int n = Td.Length; float c = coef / math.sqrt(3f);
+            var r = g.r; var z = g.z; var p = g.p; var Ap = g.q; var diag = g.diag; var rhs = g.rhs;
+            void Apply(float[] x, float[] y) => System.Threading.Tasks.Parallel.For(0, n, i =>
+            {
+                float xi = x[i], sum = a[i] * xi;
+                if (ocean[i])
+                    for (int e = adj.start[i]; e < adj.start[i + 1]; e++) { int j = adj.nb[e]; if (ocean[j]) sum += c * (xi - x[j]); }
+                y[i] = sum;
+            });
+            for (int i = 0; i < n; i++)
+            {
+                float d = a[i];
+                if (ocean[i]) for (int e = adj.start[i]; e < adj.start[i + 1]; e++) if (ocean[adj.nb[e]]) d += c;
+                diag[i] = d; rhs[i] = a[i] * Td[i];
+            }
+            Apply(Td, Ap);
+            double rz = 0, bb = 0;
+            for (int i = 0; i < n; i++) { r[i] = rhs[i] - Ap[i]; z[i] = r[i] / diag[i]; p[i] = z[i]; rz += (double)r[i] * z[i]; bb += (double)rhs[i] * rhs[i]; }
+            double tol = 1e-10 * bb;
+            for (int it = 0; it < 200; it++)
+            {
+                double rr = 0; for (int i = 0; i < n; i++) rr += (double)r[i] * r[i];
+                if (rr <= tol) break;
+                Apply(p, Ap);
+                double pq = 0; for (int i = 0; i < n; i++) pq += (double)p[i] * Ap[i];
+                if (pq <= 0) break;
+                float alpha = (float)(rz / pq); double rzNew = 0;
+                for (int i = 0; i < n; i++) { Td[i] += alpha * p[i]; r[i] -= alpha * Ap[i]; z[i] = r[i] / diag[i]; rzNew += (double)r[i] * z[i]; }
+                float beta = (float)(rzNew / rz); rz = rzNew;
+                for (int i = 0; i < n; i++) p[i] = z[i] + beta * p[i];
+            }
+        }
+
+        /// <summary>Monthly sea-level temperature per vertex (over the ocean, the air), K: a repeating year of the energy
+        /// balance, the outgoing radiation's offset adjusted so the area-weighted yearly mean is inp.meanTempK.</summary>
         /// <param name="snowCover">Per vertex, how much of the ice-albedo feedback applies (0 … 1; null = all).</param>
-        static float[][] EnergyBalance(float[][] Q, bool[] ocean, float[] lapseK, MeshAdjacency adj, FormationClimateInputs inp, OrbitSpin o,
-                                       float[] snowCover)
+        /// <param name="sstK">Ocean vertices: yearly-mean sea-surface temperature (K); 0 elsewhere.</param>
+        /// <param name="seaIce">Ocean vertices: share of the year's months that start with sea ice; 0 elsewhere.</param>
+        static float[][] EnergyBalance(float[][] Q, bool[] ocean, float[] lapseK, MeshAdjacency adj, FormationClimateInputs inp, OrbitSpin o, float R,
+                                       float[] snowCover, out float[] sstK, out float[] seaIce)
+            => EnergyBalance(Q, ocean, lapseK, adj, inp, o, R, snowCover, out sstK, out seaIce, null, null, null, 0f, out _);
+
+        /// <param name="currentMs">Ocean current (m/s) carrying the mixed and deep layers' heat each month; null: none.</param>
+        static float[][] EnergyBalance(float[][] Q, bool[] ocean, float[] lapseK, MeshAdjacency adj, FormationClimateInputs inp, OrbitSpin o, float R,
+                                       float[] snowCover, out float[] sstK, out float[] seaIce,
+                                       float3[] pos, float3[] currentMs, float[] upwellingMs, float abyssK, out float courant)
         {
             // Per vertex (unit-sphere area a): a·C·dT/dt = a·(absorbed − OLR) + w·Σ(T_j − T_i). On an equilateral mesh the
             // cotangent Laplacian weight is 1/√3 per edge, so w = D/√3 whatever the resolution (D in W/m²/K, the
@@ -431,7 +561,7 @@ namespace PlanetGen.Surface.Detail
             var a = adj.vertexArea;
             double totalA = 0; for (int i = 0; i < n; i++) totalA += a[i];
             float dt = math.max(o.yearLengthDays, 1f) * 86400f / Months;
-            float w = math.max(Diffusion1Bar * inp.pressureBar, MinDiffusion) / math.sqrt(3f);
+            float w = math.max(Diffusion1Bar * inp.pressureBar, MinDiffusion) * TransportScale(o) / math.sqrt(3f);
             float absorb = 1f - inp.albedo;
             var Qmean = new float[n];
             for (int m = 0; m < Months; m++) for (int i = 0; i < n; i++) Qmean[i] += Q[m][i] / Months;
@@ -459,21 +589,99 @@ namespace PlanetGen.Surface.Detail
                 A -= OlrB * (inp.meanTempK - (float)(m0 / totalA));
             }
 
-            // 2. two years of monthly implicit steps from the steady state; the second is kept
+            // 2. two years of monthly implicit steps from the steady state; the second is kept. Over the ocean the
+            // air (implicit, with the diffusion) and then the sea surface (implicit per vertex, with the new air) are
+            // stepped in turn; the deep layer explicitly; currents spread the deep layer over the ocean
             var outT = new float[Months][]; for (int m = 0; m < Months; m++) outT[m] = new float[n];
+            var To = new float[n]; var Eice = new float[n]; var Td = new float[n];
+            for (int i = 0; i < n; i++)
+            {
+                if (!ocean[i]) continue;
+                To[i] = math.max(T[i], FreezeK); Td[i] = To[i];
+                Eice[i] = T[i] < FreezeK - 2f ? IceLatentJm3 * InitialIceM : 0f;
+            }
+            var cgO = new CgWork(n);
+            var adv = currentMs != null ? new OceanGyres.Advection(pos, adj, ocean, currentMs, dt, R * 1000f) : null;
+            courant = adv != null ? adv.MaxCourant : 0f;
+            float Cd = OceanHeatCapacity / 60f * DeepLayerM;
+            sstK = new float[n]; seaIce = new float[n];
             for (int year = 0; year < SpinUpYears; year++)
                 for (int m = 0; m < Months; m++)
                 {
                     var Qm = Q[m];
+                    bool last = year == SpinUpYears - 1;
                     for (int i = 0; i < n; i++)
                     {
-                        float C = ocean[i] && T[i] > FreezeK ? OceanHeatCapacity : LandHeatCapacity;
-                        cdt[i] = C / dt;
                         float cov = snowCover != null ? snowCover[i] : 1f;
-                        rhs[i] = a[i] * (cdt[i] * T[i] + (absorb - cov * IceAlbedo(T[i] - lapseK[i])) * Qm[i] - A + OlrB * 273.15f);
+                        if (!ocean[i])
+                        {
+                            cdt[i] = LandHeatCapacity / dt;
+                            rhs[i] = a[i] * (cdt[i] * T[i] + (absorb - cov * IceAlbedo(T[i] - lapseK[i])) * Qm[i] - A + OlrB * 273.15f);
+                            continue;
+                        }
+                        bool ice = Eice[i] > 0f;
+                        float h = ice ? IceConductance : OpenWaterCoupling;
+                        cdt[i] = AirHeatCapacity / dt + h;
+                        rhs[i] = a[i] * (AirHeatCapacity / dt * T[i] + h * To[i]
+                                         + (absorb - (ice ? IceAlbedoBoost : 0f)) * Qm[i] - A + OlrB * 273.15f);
+                        if (last) { if (ice) seaIce[i] += 1f / Months; }
                     }
                     SolveImplicit(adj, a, cdt, w, rhs, T, cg, 200);
-                    if (year == SpinUpYears - 1) System.Array.Copy(T, outT[m], n);
+                    for (int i = 0; i < n; i++)
+                    {
+                        if (!ocean[i]) continue;
+                        bool ice = Eice[i] > 0f;
+                        if (ice && T[i] > 273.15f)
+                        {
+                            // surface melt: an ice surface above 0 °C spends the excess on melting (summer sunlight melts
+                            // sea ice from the top, which conduction alone would not)
+                            float ks = AirHeatCapacity + (IceConductance + OlrB) * dt;
+                            float melt = math.min(Eice[i], ks * (T[i] - 273.15f));
+                            Eice[i] -= melt; T[i] -= melt / ks;
+                            ice = Eice[i] > 0f;
+                        }
+                        float h = ice ? IceConductance : OpenWaterCoupling;
+                        float g = ice ? DeepMixUnderIce : To[i] < Td[i] ? DeepMixWinter : DeepMixSummer;
+                        float k = OceanHeatCapacity + (h + g) * dt;   // J/m²/K over the month
+                        float tNew = (OceanHeatCapacity * To[i] + dt * (h * T[i] + g * Td[i])) / k;
+                        if (tNew < FreezeK) { Eice[i] += k * (FreezeK - tNew); tNew = FreezeK; }
+                        else if (Eice[i] > 0f)
+                        {
+                            float avail = k * (tNew - FreezeK), melt = math.min(Eice[i], avail);
+                            Eice[i] -= melt; tNew = FreezeK + (avail - melt) / k;
+                        }
+                        To[i] = tNew;
+                        Td[i] += dt * g * (To[i] - Td[i]) / Cd;
+                        if (last) sstK[i] += To[i] / Months;
+                    }
+                    // wind-driven gyres carry the upper ocean's heat (both layers move together)
+                    if (adv != null)
+                    {
+                        adv.Apply(Td);
+                        adv.Apply(To);
+                        // abyssal water rising into the upper ocean (the overturning's return), both layers
+                        if (upwellingMs != null)
+                            for (int i = 0; i < n; i++)
+                            {
+                                if (!ocean[i] || upwellingMs[i] <= 0f) continue;
+                                float f = 1f - math.exp(-upwellingMs[i] * dt / (MixedLayerM + DeepLayerM));
+                                Td[i] += f * (abyssK - Td[i]); To[i] = math.max(To[i] + f * (abyssK - To[i]), FreezeK);
+                            }
+                        // the mixed layer at its freezing point under ice stays there; warm water arriving melts ice
+                        for (int i = 0; i < n; i++)
+                        {
+                            if (!ocean[i] || Eice[i] <= 0f) continue;
+                            if (To[i] > FreezeK)
+                            {
+                                float melt = math.min(Eice[i], OceanHeatCapacity * (To[i] - FreezeK));
+                                Eice[i] -= melt; To[i] -= melt / OceanHeatCapacity;
+                            }
+                            else To[i] = FreezeK;
+                        }
+                    }
+                    // eddies: the deep layer spreads over the ocean (unit-sphere Laplacian; κ·dt/R²)
+                    DiffuseOcean(adj, a, ocean, Td, OceanDiffusivity * dt / (R * 1000f * R * 1000f), cgO);
+                    if (last) System.Array.Copy(T, outT[m], n);
                 }
             // the remaining offset (from the seasonal ice cover and sea ice heat capacity) as a uniform shift
             double mean = 0;
@@ -525,8 +733,8 @@ namespace PlanetGen.Surface.Detail
 
         sealed class CgWork
         {
-            public readonly float[] r, z, p, q, diag;
-            public CgWork(int n) { r = new float[n]; z = new float[n]; p = new float[n]; q = new float[n]; diag = new float[n]; }
+            public readonly float[] r, z, p, q, diag, rhs;
+            public CgWork(int n) { r = new float[n]; z = new float[n]; p = new float[n]; q = new float[n]; diag = new float[n]; rhs = new float[n]; }
         }
 
         /// <summary>Solves (a·(cdt + B) + w·L)·T = rhs, L the graph Laplacian, by Jacobi-preconditioned conjugate

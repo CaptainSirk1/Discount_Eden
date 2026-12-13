@@ -219,21 +219,47 @@ namespace PlanetGen.World
             if (env == null) return d;
             var inp = env.FormationClimateInputsAt(geology.header.timeMyr);
             int version = env.Terrain.version;
-            if (version >= 4) AddMargins(d, geology, inp.liquidWaterKm3, version);   // erosion and margins, before the climate
+            if (version >= 4) AddMargins(d, geology, inp, env.Terrain);   // erosion and margins, before the climate
             AddFormationClimate(d, geology, inp, version);
+            if (version >= 4) AddHydrology(d, geology, env.Terrain);   // drainage and lakes, from the formation climate
             return d;
         }
 
         /// <summary>Erosion and margins (FINAL_DETAIL_PASS.md §4.3, version 4): changes the base elevation the climate
         /// then sees.</summary>
-        public static void AddMargins(TerrainDescriptors d, GeologicalSnapshot geology, float liquidWaterKm3, int terrainVersion)
+        public static void AddMargins(TerrainDescriptors d, GeologicalSnapshot geology, FormationClimateInputs inp, TerrainSettings terrain)
         {
+            int terrainVersion = terrain.version;
             var before = ElevationInputs.Build(geology, d, terrainVersion);   // no margins yet: the uneroded surface
-            var st = MarginErosion.Run(geology, d, before, liquidWaterKm3);
+            float[] runoff = null;
+            if (terrainVersion >= 5)
+            {
+                // version 5: closed basins receive sediment in proportion to the water reaching them, so erosion needs a
+                // climate first: the formation climate of the uneroded surface (the final one is rerun after erosion)
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                var e0 = new float[before.VertexCount];
+                for (int i = 0; i < e0.Length; i++) e0[i] = before.baseKm[i] + before.vertexProfileKm[i];
+                runoff = Hydrology.RunoffMm(FormationClimate.Run(geology, e0, inp, oceanCirculation: false), terrainVersion);
+                Debug.Log($"[World] Climate of the uneroded surface (for sediment delivery): {sw.ElapsedMilliseconds} ms.");
+            }
+            var st = MarginErosion.Run(geology, d, before, inp.liquidWaterKm3, terrain, runoff);
             Debug.Log($"[World] Erosion and margins: sea level {st.initialSeaLevelKm:0.00} → {st.seaLevelKm:0.00} km; eroded " +
                       $"{st.erodedKm3:0.###e0} km³ of crust, deposited {st.depositedKm3:0.###e0}, subducted {st.subductedKm3:0.###e0}, " +
-                      $"unplaced {st.lostKm3:0.###e0} km³ of sediment; stretched {st.stretchedKm3:0.###e0} km³; {st.mouths} river mouths; " +
+                      $"unplaced {st.lostKm3:0.###e0} km³ of sediment; in closed basins {st.basinKm3:0.###e0} km³ ({st.basinsFed} fed, {st.basinsFilled} filled), kept by aridity {st.retainedKm3:0.###e0} km³ of crust; stretched {st.stretchedKm3:0.###e0} km³; {st.mouths} river mouths; " +
                       $"{st.evaluations} evaluations, {st.ms} ms.");
+        }
+
+        /// <summary>Hydrology (FINAL_DETAIL_PASS.md §6.3 phase A): drainage graph, depressions and formation lakes.</summary>
+        public static void AddHydrology(TerrainDescriptors d, GeologicalSnapshot geology, TerrainSettings terrain)
+        {
+            var ei = ElevationInputs.Build(geology, d, terrain.version);
+            var st = Hydrology.Run(geology, d, ei, terrain);
+            Debug.Log($"[World] Hydrology: {st.sinks} sinks; {st.depressions} depressions ({st.terminal} terminal lakes, {st.open} open " +
+                      $"lakes, {st.dry} dry, {st.breached} breached, {st.submerged} submerged; {st.nested} with several pits); " +
+                      $"lakes {st.lakeAreaKm2:0.###e0} km²; closed basins {100f * st.closedLandKm2 / Mathf.Max(st.landAreaKm2, 1f):0.0}% of land; " +
+                      $"largest basin {100f * st.largestBasinShare:0.0}% of land, five largest {100f * st.fiveLargestShare:0.0}%; " +
+                      $"{st.trunkMouths} trunk mouths; max discharge {st.maxDischargeM3s:0} m³/s; runoff {st.runoffKm3Yr:0} km³/yr → ocean " +
+                      $"{st.oceanInflowKm3Yr:0}, lakes {st.lakeLossKm3Yr:0}, residual {st.residualKm3Yr:0.###e0}; {st.ms} ms.");
         }
 
         /// <summary>Step 3: the formation climate on the final elevation (base + feature profiles at the vertices).</summary>
@@ -250,6 +276,8 @@ namespace PlanetGen.World
             d.climatePrecipitationSeasonMmYr = c.precipitationSeasonMmYr;
             d.climateWindMs = c.windMs; d.climateIceFraction = c.iceFraction;
             d.header.hasClimate = true; d.header.hasIce = c.iceFraction != null;
+            d.climateSeaSurfaceK = c.seaSurfaceK; d.climateSeaIceFraction = c.seaIceFraction;
+            d.header.hasSeaSurface = c.seaSurfaceK != null && c.seaIceFraction != null;
             d.header.climateSeaLevelKm = c.seaLevelKm; d.header.climateMeanTempK = inp.meanTempK; d.header.climateCells = c.cells;
             Debug.Log($"[World] Formation climate: mean {inp.meanTempK - 273.15f:0.0} °C, sea level {c.seaLevelKm:0.00} km, " +
                       $"{c.cells} cells per hemisphere, ice {(c.iceFraction != null ? "possible" : "not possible")}, {sw.ElapsedMilliseconds} ms " +

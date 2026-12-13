@@ -590,6 +590,107 @@ memory, the save unchanged):
 - The sediment routing ignores lakes (it passes through them) and is replaced by hydrology later.
 - All constants are first guesses.
 
+### 4.3.1 Version 5: erosion keeps the long-wavelength shape (Experimental, 2026-12-12)
+
+The user chose option (a) of §9 question 11. Land height above sea H₀ is split into a long-wavelength part L (repeated
+one-ring averages over continental land only, ≈ a Gaussian of 600 km, `MarginErosion.LongWave`) and the rest r. They
+decay separately: H = max(0, k_L·L + k_S·r)·(1 − e^(−d/200 km)), with d the distance from the coast,
+k_L = max(e^(−t/300 Myr), 0.2) and k_S as in version 4. The coast-distance base level of version 4 is gone. The
+elevation function itself is version 4's; only the stored margins differ. Version 4 worlds keep the old rule.
+
+**Result** (the user's save "Planet 31415 at 2704 Myr", 24,748 vertices, recomputed in memory at version 5):
+- Erosion and sea level: 7.8e8 km³ of crust eroded. Sea level −1.14 → −0.75 km. 94 vertices at the 25 km floor.
+- Land height above sea level: p10/50/90 0.12/0.31/1.08 km.
+- Drainage **barely changed**:
+  - the largest basin is 1.9% of the land, the five largest 8.9%;
+  - closed basins cover 2.4% of the land;
+  - 319 trunk mouths; 36 lakes covering 2.6 M km².
+- **Why:** the dome is already in the uneroded surface. Tectonics leaves continents thickest inland, so before erosion
+  the mean land height rises from 1.35 km one cell from the coast to 2.2 km seven cells (~1,000 km) in. Version 5
+  keeps that shape, as asked, so drainage stays radial. Removing version 4's base level did not remove the dome.
+- **Physical reading:** on Earth, large basins come from two things. One is tectonic rims and sags (an Andes on one
+  side, cratonic sag basins). The other is drainage integration by erosion itself: a larger river incises faster,
+  lowers its valley and captures its neighbours (headward capture). Neither process is modelled: §4.3 lowers each
+  vertex independently of the water flowing through it.
+
+### 4.3.2 Drainage integration by stream power (removed 2026-12-12; record only)
+
+**Removed** at the user's request once §4.3.3 showed it adds nothing; the code is in git history only. What was
+tried: the user chose option (d) of §9 question 11. `MarginErosion.IntegrateDrainage` (version 5 only): implicit
+stream-power incision (Braun–Willett, n = 1, m = 0.5), `IntegrationSteps` = 20 steps. Each step re-routes the land
+(priority flood, steepest descent on the filled surface), so a valley that deepens faster can capture its
+neighbours. Per step h ← (h + F·h_r)/(1 + F), F = (strength / steps)·√(A / 10⁶ km²)·(150 km / L). The vertex never
+drops below S + (1 − cap)·(its height above sea before incision). The new elevation is reached by thinning the crust,
+and the removed crust joins the sediment. Cost: the sea level is solved without integration first, then integration
+is added in up to 4 fixed-point iterations of the sea level. That adds ~1–2 s at Proceed; inside every bisection
+step it added ~10 s.
+
+**Sweep** ("Planet 31415 at 2704 Myr", margins only; basins from area-only routing, so no climate; Earth for
+reference: largest basin ~4.7% of the land, five largest ~14%):
+
+| Strength | Cap | `LongResidual` | Largest | Five largest | Land height p50 | Notes |
+|---|---|---|---|---|---|---|
+| 0 | — | 0.2 | 2.2% | 9.7% | 0.33 km | version 5 without integration |
+| 10 | none | 0.2 | 3.9% | 13.2% | 0.14 km | 10% of the land drowned |
+| 30 | none | 0.2 | 2.8% | 13.1% | 0.01 km | 44% of the land drowned |
+| 10 | 0.5 | 0.2 | 2.5% | 10.5% | 0.21 km | |
+| 30 | 0.5 | 0.2 | 2.2% | 9.3% | 0.17 km | |
+| 10 | 0.8 | 0.35 | 2.6% | 10.9% | 0.26 km | |
+| 20 | 0.8 | 0.35 | 2.4% | 9.8% | 0.14 km | |
+| 20 | 0.9 | 0.5 | 2.8% | 11.5% | 0.13 km | |
+
+**Finding:** without uplift to balance it, incision strong enough to integrate the drainage also wears the land down
+to the sea. Capped, it adds only ~1 point to the five largest basins. On a dome, flow lines diverge; capture needs
+valleys to deepen sideways by more than the dome's radial drop (~0.1–0.15 km per cell). The root cause is the dome
+that tectonics leaves (§4.3.1). (§4.3.3 later showed the dome came from an erosion-clock bug instead.)
+
+### 4.3.3 Erosion clock fix and continental thermal state (Experimental, 2026-12-12; version 5)
+
+The user chose the detail-pass version of the thermal subsidence. Two changes, both for version 5 only:
+- **Erosion clock (bug fix).** Versions 4 and earlier fed `lastOrogenyMyr`, which is the simulation *time* of the
+  last orogeny (GEOLOGICAL_OUTPUT.md), into the erosion as if it were the time *since* it. Erosion was therefore
+  inverted for crust with a recorded orogeny: recent belts were worn flat and ancient ones kept high.
+  `TerrainDescriptorPass` already used `timeMyr − lastOrogenyMyr` correctly. Version 5 uses
+  `ContinentalThermal.ThermalAgeMyr`, which is min(crust age, time since the last orogeny). Version 4 keeps the old
+  behaviour, so its results stay reproducible.
+- **Continental thermal offset** (`ContinentalThermal`): Δ = −A·(1 − e^(−t/τ))·cf, with A = 0.6 km, τ = 100 Myr and
+  t the thermal age above. The area-weighted continental mean is subtracted, so average continental height (and land
+  area) stays as the tectonics calibration set it; only the pattern changes. It is derived from the geology, added
+  to the base in `ElevationInputs.Build` and to the fixed per-vertex term in `MarginErosion`. Nothing is stored.
+
+**Results** ("Planet 31415 at 2704 Myr"; `DrainageMetrics`, area-only routing; Earth: largest basin ~4.7% of the
+land, five largest ~14%):
+
+| Surface | Largest | Five largest | Land height p50 | Height by steps from the coast (1 → 7) |
+|---|---|---|---|---|
+| Uneroded (version 4 inputs) | 4.1% | 14.5% | 2.13 km | 1.57 … 2.47, rising |
+| Eroded, version 5 before this fix | 2.2% | 9.7% | 0.33 km | rising (dome) |
+| Clock fix only | 3.2% | 14.1% | 0.35 km | 0.39 … 0.74, then falling inland |
+| Clock fix + thermal | 3.2% | 14.2% | 0.33 km | 0.45 … 0.77, then falling inland |
+| Clock fix + thermal + stream power 3 | 3.2% | 14.2% | 0.31 km | |
+
+**This corrects the diagnosis in §4.3.1:** the uneroded surface already drains like Earth. The inverted erosion
+clock created the radial pattern: it flattened young belts, which lie mostly near the margins, and kept old interiors
+high. The thermal offset is physically grounded but changes the drainage little. Stream-power integration (§4.3.2)
+adds nothing measurable now and has been removed.
+
+**Full pass** (version 5; in memory, the save unchanged):
+- Erosion and sea level: sea level −1.14 → −0.77 km; 6.9e8 km³ of crust eroded; margins step 3.3 s.
+- Drainage:
+  - the largest basin is 3.2% of the land, the five largest 14.3%;
+  - maximum discharge 123,000 m³/s (Amazon ~209,000);
+  - 278 trunk mouths;
+  - closed basins cover 2.8% of the land (Earth ~18–20%, still low).
+- Lakes: 27 lakes, 2.4 M km², still too large (§6.3).
+- One continent still drains radially. The young orogen on the eastern continent now stays high.
+- **Checks:**
+  - compiles;
+  - margins deterministic (two runs identical, and equal to the full pass);
+  - agreement test (20,000 points): 0 land/water differences, GPU vs CPU max 4.6 m, rms 3.6 cm. The earlier 0.76 m
+    was measured on another planet; whether version 5 or this planet raised it is not yet checked.
+- **Tunables:** `ContinentalThermal.AmplitudeKm`, and `MarginErosion.LongResidual` are static fields until tuning is settled. `Surface/Editor/DrainageMetrics.cs` measures them
+  from scripts.
+
 ## 5. Formation climate
 
 A coarse climate, computed once by Proceed to shape terrain and drainage (step 4). It is not the gameplay climate:
@@ -758,6 +859,213 @@ pass adds ~2.5 s (climate ~12 s at Proceed in total; was ~9.5 s).
 **Known limitations:** the cover is computed once (no further iteration); without ice flow, ice still covers only
 where snow outlasts ablation; this planet has no polar land, so polar ice sheets on land are untested.
 
+### 5.1.2 Ocean heat memory, ocean currents and spin-dependent transport (Experimental, 2026-12-13)
+
+**Problem (user, 2026-12-13):** sea-ice caps were large (annual-mean edge ~52°S, ~62°N on the 14 °C showcase) and
+circular. Measured first: the zonal-mean temperatures were already close to Earth's (ocean 4 °C at 50°S, −5 °C at
+60°S), so the heat diffusion (0.33, half the usual Earth EBM value, but calibrated against land temperatures) was left
+alone. What was missing is the ocean: Earth's sea surface at 55–60°S stays above freezing through winter because
+currents bring tropical heat and winter overturning mixes it up; here the 60 m mixed layer followed the air.
+
+**Implemented (`FormationClimate.EnergyBalance`):**
+- **Deep ocean layer** (`DeepLayerM` 500 m) under the mixed layer: exchange `DeepMixWinter` 15 W/m²/K when the surface
+  is colder than the deep layer (overturning), `DeepMixSummer` 1 when warmer (stratification), `DeepMixUnderIce` 0.5
+  under sea ice. Starts at the yearly-mean steady state; implicit in the surface, explicit in the deep layer.
+- **Ocean currents:** the deep layer diffuses laterally over ocean–ocean edges only (`OceanDiffusivity` 3e5 m²/s,
+  implicit, conjugate gradients). Heat follows the basins, so enclosed seas run colder than open ocean and the ice
+  edge varies with longitude.
+- **Spin-dependent transport** (`TransportScale`): heat diffusion and storm moisture mixing × √(rotation days),
+  clamped 0.5–2 (faster spin, weaker poleward transport, as in idealised circulation models); Earth's day unchanged,
+  tidally locked 1. A first guess.
+
+**Sweep** (showcase, in memory; ice edge = lowest |latitude| with drawn concentration > 0.5, per 30° sector):
+
+| Setting | Equator ocean | 80–90°N / 80–90°S ocean | Ice edge N | Ice edge S |
+|---|---|---|---|---|
+| Before (no deep layer) | 28.7 °C | −10.5 / −22.8 °C | ~62° (uniform) | ~52° (uniform) |
+| Deep layer, currents 2e5 | 26.9 | −7.3 / −16.0 | 61–66° | 51–56° |
+| Deep layer, currents 3e5 (kept) | 26.1 | −4.9 / −12.5 | 64–69° | 52–60° |
+| Deep layer, currents 5e5 | 25.1 | −3.0 / −5.2 | 67–74° | 57–66° |
+
+Earth: equator ~27 °C, Arctic ~−18 °C, annual-mean ice edge ~70–75°N (60s in the Pacific), ~60–65°S. 3e5 keeps the
+tropics right while the high north is too warm (−5 against −18); stronger currents shrink the caps further but make
+the poles warmer still. The model has one temperature for air and sea surface; on Earth the high-latitude sea is
+warmer than the air above it, which a single field can't hold. Open: a separate sea-surface temperature.
+
+**Heat carried by the wind (tried, removed):** air as an upwind-weighted mean of the surface (1,000 km memory), its
+zonal mean removed (the surface winds alone would carry cold air equatorward without the warm return flow aloft),
+coupled at 25 W/m²/K over open water. No measurable effect: the air–surface difference was 0.4 K rms (3 K at most),
+because the energy balance's land–sea contrasts are small (no −30 °C continental winter air masses). Worth revisiting
+only with a model that makes such contrasts.
+
+**Survey worlds rerun** (2,000 Myr, `Redetail`, in memory): all seven completed, water balance residual ≤ 3.3e-10.
+Closed land: Earth-like 2718 8.1% → 5.5%, 1618 2.7% → 1.6%, Dry cold 4242 27.3% → 25.1%, 9021 13.7% → 8.2% (its
+1.8 M km² cold lake → 346k), Wet hot 1337 7.1% → 5.9%, 7777 30.0% → 26.9%. The formation climate takes ~10–11 s
+instead of ~8 s (run twice by Proceed). `SeedSurvey.ClimateZonal()` reruns the shown planet's climate and returns
+the zonal temperatures, ice concentration and ice edges.
+
+### 5.1.3 Sea surface temperature and sea ice (Experimental, 2026-12-13)
+
+The ocean surface is now its own temperature, separate from the air above it, and sea ice is a state of the ocean,
+not a reading of air temperature.
+
+- **Three layers over the ocean:** air (heat capacity 1e7 J/m²/K), the mixed layer (`OceanHeatCapacity`) and the
+  500 m deep layer (§5.1.2). Air and ocean exchange heat at 100 W/m²/K over open water; over ice only by conduction
+  through the ice, 2 W/m²/K, so air over ice can get far colder than the water under it.
+- **Sea ice as stored latent heat** (J/m²; at 3e8 J/m³, 3e8 J/m² is 1 m of ice). Water cooled below 271.35 K freezes
+  instead of cooling; ice melts from above when the air over it rises past 0 °C and from below when the ocean
+  warms. Under ice the deep layer feeds the surface at `DeepMixUnderIce` = 2 W/m²/K, about 2–4 W/m² for the 1–2 K
+  difference seen, as measured under Arctic ice. This is the main lever on ice extent (below).
+- **Stored** (contract 0.7.0, `climate.seaSurfaceK` and `climate.seaIceFraction`, ocean vertices only): yearly mean
+  sea-surface temperature, and the share of the year each ocean vertex is under ice. The view draws sea ice from the
+  stored share; worlds from before 0.7.0 fall back to the estimate from air temperature (§5.2.1).
+
+**Tuning** on Planet 31415 at 2704 Myr (`ClimateZonal`; edges are where the yearly ice share falls below 0.5, by 30°
+sector):
+
+| DeepMixUnderIce | OceanDiffusivity | Air at 80N | Ice edges N | Ice edges S |
+|---|---|---|---|---|
+| 0.5 | 3e5 | −17.0 | 54–63 | 50–53 |
+| **2 (kept)** | **3e5** | **−13.2** | **56–64** | **52–56** |
+| 3 | 3e5 | −8.6 | 58–74 | 55–59 |
+| 5 | 3e5 | −7.7 | 64–74 | 60–64 |
+| 0.5 | 8e5 | −15.6 | 58–65 | 51–53 |
+| 2 | 5e5 | −7.8 | 60–74 | 54–58 |
+| 5 | 8e5 | −5.0 | 74–90 | none |
+
+Above about 2 the northern ocean flips to largely open water at 70–80N with polar air near −8 °C, much warmer than
+Earth's −18 °C; the switch is sharp (ice–albedo feedback). 2 keeps the Arctic cold and moves the edges about 2–3°
+poleward. Equator: air 28.0 °C, sea surface 30.6 °C (Earth ~27 and ~28).
+
+**Known limitations:**
+- The ice edges are still about 5° nearer the equator than Earth's (~65–75N, ~60–65S annual mean). Missing: ice
+  moved by wind and currents (export melts ice farther out), leads, and summer melt ponds.
+- The tropical ocean is ~2–3 K too warm.
+- Ice persists in a model year only through the 2-year spin-up; multi-year ice thickness is not tracked beyond it.
+
+**Sea ice drift, tried and removed (2026-12-13).** Ice moved each month by free drift (2% of the yearly-mean surface
+wind, turned 30° by the rotation, upwind advection over ocean–ocean edges, blocked by land, melting at once over water
+above freezing), with and without a pack-ice stress term (thick ice held still) and a rule that freezing-point water
+under freezing air skins over within the month. Showcase planet:
+
+| Drift | Air at 80N | Ice share 70N / 80N | Ice edges N | Ice edges S |
+|---|---|---|---|---|
+| none | −13.2 | 0.93 / 1.00 | 56–64 | 52–56 |
+| 2% of wind | −6.3 | 0.18 / 0.23 | 58–79 | 56–57 |
+| 0.5% of wind | −10.0 | 0.77 / 0.79 | 57–65 | 55–57 |
+| 2%, pack held still above 1 m | −8.9 | 0.62 / 0.82 | 56–64 | 51–56 |
+
+Drift does not pull the edges back. The model's polar cell blows outward (3 m/s equatorward at 70–80°), so drift
+carries the pack to the edge, where it melts and chills the water: the edge stays or moves out, and the polar ocean
+opens and warms. This is physical: divergent drift is part of why the Antarctic winter pack is so wide. Earth's Arctic
+pack stays because land encloses it, and the Atlantic side is ice-free to 80°N because of warm currents, not ice
+motion. The levers that remain are ocean heat carried by currents with a direction (wind-driven gyres, western
+boundary currents), which the deep-layer diffusion lacks. Drift may return with gyres, for the look of the edge zone.
+
+**Survey worlds rerun** (2,000 Myr, `Redetail`, in memory, plus the showcase): all completed, water balance
+residual ≤ 1.8e-10; the detail pass takes 44–56 s per world. Closed land: Earth-like 2718 6.1%, 1618 1.7%, Dry cold
+4242 26.6%, 9021 7.5%, Wet hot 1337 5.8%, 7777 27.5%. Dry cold 9021's cold interior lake grew back from 346k to
+1.0 M km²: colder polar air now reaches it.
+
+### 5.1.4 Wind-driven ocean gyres (Experimental, 2026-12-13)
+
+`OceanGyres.cs`. Stommel's model on the mesh: over each ocean basin the depth-integrated transport streamfunction ψ
+(m³/s) solves r·∇²ψ + β·∂ψ/∂x = curl(τ)/ρ₀ with ψ = 0 on every coast. τ is the wind stress from the climate's
+yearly-mean surface wind (ρ_air·C_d·|U|·U, C_d 1.3e-3); β = 2Ω·cos(lat)/R from the planet's rotation, x along the
+spin. The β term gives the slow interior (Sverdrup) flow, and friction closes it in a current along each basin's
+western side. The mesh cannot resolve Earth's ~100 km boundary currents, so the friction holds them two mesh
+spacings wide (~300 km); it is never less than Earth's would be, so a slowly spinning planet's flow is
+friction-limited rather than unbounded. The transport, spread over the mixed and deep layers (560 m), carries both
+layers' heat each month by upwind advection. The existing lateral diffusion (§5.1.2) stays as eddies and overturning.
+
+- Solved once per climate run, after the winds and before the final temperature pass: 0.4–1 s (BiCGSTAB,
+  deterministic). Not saved: it follows from the geography and the winds, so a gameplay climate can redo it.
+- Showcase (Earth-like, 24 h day): subtropical and subpolar gyres in each basin, up to 21 Sv (Earth's subtropical
+  gyres 30–50 Sv), boundary currents ~6 cm/s at this width. Ice edges moved 1–3° poleward (N 59–66, S 53–56).
+  Wet hot 7777 (10 h day): 3.8 Sv, as expected for faster spin (Sverdrup transport ∝ 1/β). Dry cold 4242: its main
+  ocean is a band round the planet with no coasts across it, so the flow is zonal and carries little heat poleward,
+  as on Earth's Southern Ocean.
+- All seven survey worlds rerun (`Redetail`): water balance residual ≤ 3.9e-10; closed land and lakes within a few
+  tenths of a percent of the run before.
+
+**Known limitations:**
+- Islands are walls at ψ = 0: no flow round them, and no circumpolar current where a continent blocks the band.
+- The yearly-mean wind gives a weaker stress than the year's mean stress (the seasons partly cancel).
+- The thermohaline overturning is a separate step (§5.1.6).
+- Currents are not drawn: from orbit they show only through sea temperature and ice. `SeedSurvey.ClimateZonal(png)`
+  maps them (sea temperature, streamlines every 3 Sv; east is to the left on these maps).
+
+### 5.1.6 Salinity and the thermohaline overturning (Experimental, 2026-12-13)
+
+`Overturning.cs`. The upper ocean (mixed and deep layers, 560 m) has a salinity, and its densest surface water sinks.
+
+- **Freshwater forcing:** precipitation minus evaporation over each ocean vertex. Evaporation is the moisture model's
+  ocean uptake, kept per vertex and put on the precipitation's mm/yr scale. River water returns evenly over each
+  ocean (its mean is removed); sea-ice brine is ignored, since without drift ice melts where it forms.
+- **Density:** linear in salinity (7.6e-4 /psu), nonlinear in temperature (α = 0.5e-4 + 1e-5·T °C per K), so cold
+  water's density depends mostly on salt, which decides where polar water sinks.
+- **Sinking:** in each connected ocean, the densest 3% of its area, weighted by excess density. Strength by
+  thermal-wind scaling, Q = C·g′·D²/f × the ocean's share of the total area. g′ is the reduced gravity of the sinking
+  water against the ocean's mean surface density, D 560 m, f at 60° (never below Earth's). C = 0.25 gives ~16 Sv on a
+  temperature-only Earth-like test and 18–24 Sv on the survey's Earth-like worlds (Earth: North Atlantic Deep Water
+  ~17 Sv, Antarctic Bottom Water ~10–20).
+- **Return flow:** the abyss returns the same volume by upwelling over the rest of the same ocean, at the sunk water's
+  temperature and salinity. The upper ocean flows toward the sinking sites as a potential flow (H·u = ∇φ,
+  ∇²φ = upwelling − sinking, no flow through coasts), carrying heat in the final temperature pass (with the gyres).
+- **Salinity** takes centuries to settle, longer than the 2-year spin-up, so it is solved as a steady state
+  (advection by gyres and overturning, eddy mixing 1e4 m²/s, upwelling, a 3,000-year exchange with the abyss that
+  keeps isolated seas defined), with each ocean's mean held at 35 psu. Sinking and salinity are iterated 6 times
+  against the first temperature pass. Not saved.
+- **Cost:** 4.5–6.5 s per climate run, run once by Proceed. The climate before erosion skips gyres and overturning
+  (it needs only runoff). Detail pass 48–61 s per survey world (was 46–57).
+
+**Results** (`ClimateZonal`):
+
+| World | Overturning | Sinks at | Abyss | Effect |
+|---|---|---|---|---|
+| Showcase 31415 | 18.4 Sv | 50–80°N | −1.8 °C | ice edges ≈ unchanged: its northern ocean is a ring, so sinking spreads all round |
+| Earth-like 1618 | 22.6 Sv | 50–60°N, heads of three enclosed northern basins | 1.1 °C | those basins ice-free to their coasts; the open south keeps a wide ice belt |
+| Earth-like 2718 | 23.7 Sv | 50–90°S | −1.0 °C | sinks in the south, like Antarctic Bottom Water |
+
+The hemisphere and sites come out of the geography and freshwater, not a rule: deep water forms where basins are
+enclosed and salty. Subtropical salinity 35.5–36.8 psu, polar 34.2–35.3 (Earth's open ocean 33–37.5).
+
+**Findings:**
+- At a salt mixing of 2e3 m²/s a synthetic test settled into the haline mode instead (warm, salty subtropical water
+  sinking at 12 °C, 6 Sv). This is the bistability Stommel found for the real ocean. 1e4 keeps the thermal mode.
+- Lowering the heat diffusivity now that currents are explicit (1e5, 3e4) only made the poles colder (ice edges
+  52–58°N on the showcase), so it stays at 3e5.
+- The solver (BiCGSTAB) broke down in float arithmetic when asked for a residual below ~1e-5 relative; it now keeps
+  its best iterate and stops if it diverges.
+
+**Known limitations:** no brine from sea ice; rivers return evenly, not at their mouths; one upper-ocean salinity (no
+separate mixed-layer salinity, so no fresh surface lid over the Arctic); the densest 3% rule fixes the sinking area.
+
+### 5.1.5 Toward the gameplay climate (Open)
+
+The formation climate is a **steady repeating year**: one year brought to equilibrium (2 spun-up years), standing for
+the long-term climate that shaped the terrain. The gameplay climate is a later system (§1, §5 Decided); the user has
+confirmed (2026-12-13) that any seasonal outlook in gameplay is a prediction from the current state, and that the
+climate must be recomputed as it changes. What the current design already provides for that:
+
+- **Fixed geography, changeable climate** (§1): terrain, drainage routes and depressions are stored once; climate
+  results feed only quantities meant to change (runoff, discharge, lake level, snow and ice, sea ice).
+- **The climate code is reusable as a model, not a table:** every input is planet state (star, orbit, spin,
+  atmosphere, sea level, geography), and a full year costs ~10 s at 25k vertices, gyres included.
+- **Stored formation results are a baseline, not the live state:** the view reads its climate through one GPU buffer
+  that a gameplay climate can fill instead.
+
+Open, for the gameplay climate's design:
+1. **State carried forward.** The formation run spins up to equilibrium. Gameplay should instead keep the slow
+   state between checks (air and land temperature, mixed and deep ocean, sea ice, ice sheets, soil water) and step
+   it forward, so that changes take their real time: ocean decades, ice sheets centuries or more.
+2. **Forecast versus record:** a seasonal outlook as a run of the next year from the current state, against a
+   history of what actually happened.
+3. **How game time maps to climate time,** how often checks run, and whether a check is a full year or a few months
+   (§5 Decided: show a moment first, finish the year in the background if needed).
+4. **What a climate change may alter,** beyond runoff and ice: vegetation, sea level (and so the coastline view),
+   and whether the formation climate is ever recomputed (no, so far: it is the terrain's history).
+
 ### 5.2 Surface look from orbit (Experimental, 2026-12-11; view only)
 
 **Problem.** After version 3 the coastlines no longer followed the mesh, but land still looked blobby: colour came only
@@ -782,7 +1090,7 @@ same way at every sun angle, so the planet read like a shaded relief map.
     Boundaries frayed by noise at 350 km and 60 km.
   - **Snow** where the warmest month stays below freezing at the pixel's own height (the stored temperature
     corrected by 6.5 K/km from the vertex height), if at least ~120 mm/yr falls; **glaciers** from the stored ice
-    fraction, bluer. So snowlines follow the ridges of the detail relief rather than the mesh.
+    fraction; their tone fresh snow or bare blue ice (§5.2.1). So snowlines follow the ridges of the detail relief rather than the mesh.
   - The view smooths the precipitation over mesh neighbours (3 passes, log space) before upload: per-vertex rainfall
     jumps sharply (land beside lakes gets the lake's moisture), and blending it traced triangles and vertex fans.
     The stored climate is unchanged.
@@ -810,6 +1118,54 @@ the drawn triangle).
 - The angular patterns from version 2's grain detail noise remain (§3.2).
 - Not yet: salt flats in closed dry basins, dune fields aligned with the wind, river sediment and plumes, wet-tropics
   laterite vs desert varnish (these need hydrology or the wind field in the view).
+
+### 5.2.1 Sea ice and snow versus bare ice (Experimental, 2026-12-13; view only)
+
+**Problem (user, 2026-12-13):** large snow and ice areas, and whole frozen oceans, were flat colours. The ocean was
+all or nothing: a planet-wide switch (mean temperature below 0 °C) turned all of it to one grey-blue, and a temperate
+planet had no sea ice at all.
+
+**What a frozen surface looks like from orbit** (the basis for the choices below): ice sheets vary subtly, by surface
+shape, by fresh snow versus wind- and sublimation-stripped blue ice, and at their edges; pack ice is broken into
+floes, with leads lined up by the wind and a grey, thinning marginal zone; nobody has seen a frozen ocean on a planet
+with weather, but Snowball Earth models and Europa agree on bright snow where it falls, a darker band of bare ice
+where sublimation beats snowfall (usually the tropics), long cracks, and ridges against coasts.
+
+**Implemented** (steps 1 and 2 of the plan agreed with the user; derived in the shader from the stored formation
+climate, nothing new stored):
+1. **Sea ice per location** on final planets (the planet-wide switch stays for previews). The ocean freezes in months
+   below −1.8 °C (`FormationClimate.FreezeK`, the climate's own rule). With a sinusoidal year (coldest month mirroring
+   the warmest about the mean) f, the share of the year frozen, follows from the mean and warmest month. The annual
+   mean is drawn: concentration rises from f = 0.15 to 0.7; floes larger than a pixel break the edge up (a warped
+   fbm, 250 km down to the pixel, threshold softened), smaller ones average to the concentration. Ice that lasts only
+   part of the year is thinner and greyer; ice that lasts the year carries snow. The ocean vertices' climate is read,
+   as the land cover reads the land vertices'. No glint on ice.
+2. **Snow versus bare ice** (`IceTone`, land snow and glaciers, and sea ice): fresh snow (albedo ~0.82) where yearly
+   snowfall exceeds sublimation (`SublimationMmYr0` × e^0.07T over the frozen part of the year) by 4× or more, bare
+   blue ice (~0.5) where it does not, mottled by noise. Replaces the previous glacier tint (bluer with ice fraction).
+
+**Verified** (2026-12-13): the shader compiles with no messages. Rendered on "Survey Dry cold seed 4242 at 2000 Myr"
+(−2 °C) and "Planet 31415 at 2704 Myr" (14 °C): open water at low latitudes, pack ice with a diffuse grey edge toward
+the poles, bluish bare ice in cold, dry areas and white snow where snow falls. On the 14 °C planet the annual-mean
+ice edge lies at ~52°S and ~62°N (Earth ~60–65°S, ~70–75°N): the formation climate has no ocean heat transport, so its
+high-latitude ocean is cold; the view follows the climate. Performance not measured.
+
+**Cold land (2026-12-13):** polar deserts are real (the McMurdo Dry Valleys, Peary Land), but the view drew dry
+cold land as warm brown rock, which looked wrong inside sea ice. Two additions:
+- **Seasonal snow** as the annual mean: lying through the frozen share of the year where the snowfall over it exceeds
+  0.3 × sublimation by ~20 mm (about what covers tundra), thinner on windswept slopes and crests. A 58 mm/yr polar
+  desert at −7 °C is then snow-covered most of the year, as Arctic polar deserts are.
+  Partial cover (2026-12-13, user: "less TV static") is drawn as a soft threshold of the cover against a field
+  that is mostly the local relief (higher ground keeps snow longer) with large-scale noise only fraying the edge,
+  instead of a per-pixel blend modulated by fine noise and crest detail, which read as static. A noise-led version
+  looked like clouds. The permanent snow line's noise is the regional (350 km) one for the same reason.
+- **Cold ground tone:** desaturated and slightly lightened with the mean temperature (full at −15 °C, 35%): iron
+  oxide reds form faster where it is warm, frost-shattered polar ground is greyer. Mild; the rock still dominates.
+
+**Not yet** (step 3 and later): leads and cracks lined up with the wind (needs the wind in the view buffer), pressure
+ridges against coasts, dusty ice downwind of bare land, ice-sheet flow stripes, lake ice (with phase B lakes).
+A fully frozen ocean is still fairly uniform until the cracks exist. The value-noise lattice could show at the floe
+edges before the warp; check on other planets.
 
 ## 6. Hydrology
 
@@ -906,6 +1262,370 @@ that can be computed in advance. Consequences:
 - Generated levels are caches, rebuildable from saved data. Ground travel between sites still needs on-demand
   generation.
 
+### 6.3 Build plan (approved by the user 2026-12-12; implementation Experimental)
+
+**Decided (user, 2026-12-12):**
+- **Orbital visibility rule:** the look from orbit (texture and elevation in the Natural view) changes only for
+  features that are visible from space. Rivers barely are, deltas not at all. Their data is stored for finer LODs
+  but not drawn or carved at orbit. Large lakes, ice, mountain ranges and shelves qualify. Debug map views are exempt.
+  So phase C (valley carving) is **deferred** to the ground-LOD work, and phase B draws only lakes.
+- Lakes in gameplay may rise to their spill level and overflow along the stored spill route; dry valleys flowing
+  again is the desired behaviour (question 1 below).
+- The sediment discrepancy was accepted at first (erosion drained every pit, question 2). After the 2,000 Myr survey
+  the user approved sediment infill of closed depressions (2026-12-12, below).
+- Shelf drainage depth stays at S − 0.13 km (question 3).
+- Thresholds (question 4): tune after measuring.
+
+This turns §6 into concrete steps. It **changes two things in the list above**:
+- no stream-power erosion on the mesh (step 4). At ~150 km spacing a valley is narrower than one cell, and §4.3
+  already did the large-scale lowering. Valleys are carved in the elevation function instead (phase C), so there is no
+  `erosionAdjustKm` and `margins.crustChangeKm` stays as it is;
+- catchment and trunks are **derived** from the stored receivers rather than stored. That avoids storing the same
+  information twice (CLAUDE.md). Rebuilding them is O(n) and deterministic, like `ElevationInputs`.
+
+**Scale at the current mesh** (25.8k vertices, Earth radius): each vertex covers ~20,000 km², and spacing is ~150 km.
+The Amazon basin (~7 M km²) would be ~350 vertices and the Mississippi (~3.2 M km²) ~160. Macro basins are resolved;
+channel paths are not, which matches the user's plan (§6, item 4 of the handoff): exact paths belong to finer LODs.
+**No mesh refinement in this step** (§9 question 6). Revisit if basins or divides look wrong.
+
+#### Phase A: drainage graph, runoff, lakes (no elevation change, terrain version stays 4)
+
+New `Surface/Detail/Hydrology.cs`, run by `FinalDetailPass` after the formation climate (it needs precipitation),
+only for terrain version ≥ 4.
+
+1. **Drainage base.** Routes are computed down to a level below today's sea level, so that rivers can extend
+   across an exposed shelf (§6). Proposed: `drainageBaseKm` = S − 0.13 km (the shelf break `ShelfBreakKm`; Earth's last
+   glacial lowstand was ~120 m). Marine vertices below it are sinks. Vertices between it and S get receivers like
+   land. At runtime a river's mouth is the first vertex on its route below the current sea level. One graph therefore
+   serves any sea level in that range (ties to §9 question 8).
+2. **Routing.** A priority flood from the sinks gives the filled surface. Each vertex's receiver is then the neighbour
+   with the steepest descent *by slope* (Δh / edge length) on the filled surface, with flats resolved by flood order
+   toward the outlet. The existing code takes the first neighbour popped, which ignores edge length. Deterministic:
+   index tie-breaks, as in `MarginErosion.MinHeap`. Shared code: `MarginErosion` switches to the same routing, so
+   sediment mouths and river mouths agree (phase D).
+3. **Depressions.** The flood also finds each pit's basin and spill point. Ordered upstream-first (the reverse of
+   flood order), depressions form a tree toward the sea.
+4. **Runoff (formation).** Budyko–Fu: E/P = 1 + φ − (1 + φʷ)^(1/w), φ = PET/P, w ≈ 2.6; runoff = P − E. PET comes from
+   the formation temperature (warmest and coldest month too). It is a standard, robust relation that takes two inputs,
+   and **the same function runs in gameplay** on the gameplay climate's P and T. The climate's internal soil bucket is
+   in model units and isn't used. Constants are first guesses, calibrated so Earth-like zones look right.
+5. **Lakes from the water balance.** Each depression, processed upstream-first, receives the runoff of its catchment
+   plus any overflow from upstream lakes. Its level rises through its hypsometry (member vertices sorted by height)
+   until evaporation over the lake surface (open-water PET minus precipitation on it) matches the inflow:
+   - balance reached below the spill level → **terminal lake** at that level. Its water stops there; downstream gets
+     none (the Caspian, Lake Chad);
+   - not reached → **open lake** at the spill level. The surplus continues down the spill route;
+   - no lake at all (inflow ≈ 0) → **dry closed basin** (salt flat; §7).
+   Below-sea-level basins cut off from the ocean are handled the same way. This replaces `MarginErosion`'s "under 0.5%
+   of the surface is a lake" rule for display, though not inside erosion (see Open question 2 below).
+   **Mesh-scale pits:** one vertex is 20,000 km², so every shallow pit becoming a lake would give Earth hundreds of
+   Caspian-sized lakes. Depressions shallower than a minimum depth (proposed 50 m below the spill level) or smaller
+   than a minimum number of vertices (proposed 2) are **breached**: no lake, flow passes through. Measure the
+   depression count on a few seeds before fixing these numbers.
+6. **Catchment, discharge, trunks (derived).** Catchment area and formation discharge are accumulated downstream.
+   Trunks are routes whose catchment exceeds a threshold, stored in the header: proposed 100,000 km², about 5 vertices.
+   A trunk's geometry is a smooth curve through its vertices (centripetal Catmull–Rom), and its **corridor** is ± half
+   the local edge length (~75 km). Finer LODs place the channel and meanders inside the corridor.
+7. **Which basin a point belongs to:** its nearest vertex (the mesh's Voronoi cell). Coarse divides therefore follow
+   the dual edges, and both sides can compute them from coarse data alone (§6.2's seam rule). Finer levels may roughen
+   a divide only with noise seeded from that dual edge.
+
+**Stored** (`detail.bin` section `hydrology`, contract **0.6.0**; 0.4.0 and 0.5.0 still read, without it):
+- header: `hasHydrology`, `drainageBaseKm`, trunk threshold (km²), breach depth and size, Budyko w, depression count;
+- per vertex: `receiver` (int, −1 = sink) and `depression` (int, −1 = none). Lake extent at any level = the members of
+  that depression below the level;
+- per depression: spill vertex, spill level (km), formation lake level (km, NaN = dry), kind (terminal / open / dry /
+  breached).
+
+That is ~200 KB at 25k vertices. The receivers of breached and dry basins are stored too, so a spill route always
+exists in advance.
+
+**Views** (debug first, per CLAUDE.md): flat-map overlay views *Drainage basins* (by outlet), *Discharge* (log, trunks
+drawn), *Runoff* and *Lakes*. Plus a console summary.
+
+**Verification:**
+- Every vertex reaches a sink or a terminal lake, with no cycles.
+- Water balance: total runoff = ocean inflow + terminal-lake evaporation, to rounding.
+- Deterministic across two runs. Exact `detail.bin` round trip.
+- Measured on the showcase planet and two or three other seeds, against Earth for reference: share of land with no
+  outlet to the sea (Earth ~18–20%), count of trunks, largest basins' share of the land, lake count and area.
+- Cost at 25k vertices. Expected well under 1 s; the climate dominates.
+
+#### Phase A implementation (Experimental, 2026-12-12)
+
+`Surface/Detail/Hydrology.cs`, run by `FinalDetailPass.AddHydrology` after the formation climate (terrain version ≥ 4).
+As planned above, with these details:
+- The receiver is steepest descent on the filled surface. Inside a depression, flow follows a breadth-first tree to
+  the vertex the flood reached first, which drains to the rim. This guarantees that each depression resolves its
+  balance before its outlet.
+- A flooded region is **one depression even if it holds several pits**, and its lake is balanced as one water body.
+  The log counts such regions as "with several pits".
+- Runoff: Budyko–Fu, w = 2.6. PET = 5.1 mm per °C-month above 0 °C, over a sinusoidal year between the coldest and
+  warmest month. Open water loses 1.25 × PET − P. Ice-covered land returns all its precipitation.
+- `Hydrology.Derive(geology, detail, inputs, seaLevel)` rebuilds the catchment, discharge, basins, lakes and trunks
+  from the stored graph (also the entry point for gameplay discharge later). Flat map views: *Drainage basins*,
+  *Rivers & lakes*, *Runoff* (`Surface/Editor/HydrologyMapViews.cs`). Nothing changes on the planet itself.
+
+**Verification** (the user's save "Planet 31415 at 2704 Myr", 24,748 vertices, version 4; hydrology added in memory,
+the save unchanged):
+- **Compiles**; no console errors. **Runs in Unity.**
+- **Correct:**
+  - every vertex reaches a sink (topological order covers all 24,748; no cycles);
+  - every receiver is a mesh neighbour;
+  - water balance residual 1e-10 km³/yr;
+  - deterministic (two runs identical);
+  - exact `detail.bin` round trip (1.6 MB).
+- **Results:**
+  - 19,018 sinks.
+  - 123 depressions: 11 terminal lakes, 29 open, 83 breached, 0 dry; 10 hold several pits.
+  - Lakes: 2.5 M km² in total; the largest are 335k, 202k and 141k km² (Caspian 371k, Superior 82k).
+  - Closed basins: 2.8% of the land (Earth ~18–20%).
+  - Basins: the largest is 2.0% of the land, the five largest 7.6% (Earth: Amazon ~4.7%, the five largest ~14%).
+  - 297 trunk mouths; maximum discharge 41,600 m³/s (Amazon ~209,000, Congo ~41,000).
+  - Land: mean precipitation 1,244 mm/yr, PET 1,120, runoff 562, which is 45% of precipitation (Earth ~38%). Total
+    runoff is 56,800 km³/yr from 1.0e8 km² of land (Earth ~40,000 from 1.5e8).
+- **Cost:** 81 ms.
+
+**Findings:**
+- **Drainage is radial.** Each continent (40, 30, 18 and 12 M km²) splits into many small coastal basins, and rivers
+  run straight to the nearest coast. The cause is in §4.3, not here: erosion lowers land toward a base level that
+  rises with distance from the coast, which turns each continent into a dome. Earth's large basins need raised rims
+  (escarpments, rift shoulders, marginal mountains) and interior sags (cratonic basins such as the Congo and Chad).
+  This is now Open (§9 question 11).
+- **Lakes are too large and too many** for Earth: 40 lakes over 2.5 M km². At ~20,000 km² a vertex, any closed
+  depression in a wet climate fills to a huge lake. The breaching thresholds are still first guesses.
+- **Land is wetter than Earth's.** That comes from the formation climate, not from the runoff rule.
+
+#### Seed survey before tuning (2026-12-12, terrain version 5)
+
+`World/Editor/SeedSurvey.cs` (menu *Discount Eden → World → Seed Survey*) ran six planets through the full
+simulation (4000 Myr, ~25,000 vertices, timeline off) and Proceed, each saved as a world "Survey …". Output:
+`TectonicsRuns/SeedSurvey_20261212_143657/` (`summary.csv`, `report.md`, three maps per planet). Configurations: the
+scene's Earth-like settings (14 °C, 1 ocean, 23.44°, 24 h); dry cold (0.35 oceans, −2 °C, 45°, 40 h); wet hot fast
+spin (1.8 oceans, 26 °C, 5°, 10 h).
+
+| Planet | Land | Land T | Land P mm/yr | Runoff ratio | Largest / five largest basins | Closed basins | Lakes, largest |
+|---|---|---|---|---|---|---|---|
+| Earth-like 2718 | 27.8% | 18.6 °C | 1,049 | 0.41 | 5.0% / 19.8% | 0.8% | 2, 208k km² |
+| Earth-like 1618 | 31.4% | 21.9 °C | 1,254 | 0.40 | 8.4% / 20.3% | 0.2% | 24, 1.8 M km² |
+| Dry cold 4242 | 37.8% | −12.2 °C | 115 | 0.91 | 36.8% / 77.4% | 0.8% | 34, 2.0 M km² |
+| Dry cold 9021 | 35.6% | −15.7 °C | 655 | 0.93 | 22.3% / 59.8% | 0.0% | 25, 343k km² |
+| Wet hot 1337 | 4.8% | 25.8 °C | 1,485 | 0.54 | 21.1% / 35.7% | 7.7% | 11, 422k km² |
+| Wet hot 7777 | 10.2% | 8.3 °C | 786 | 0.60 | 28.3% / 42.0% | 0.0% | 1, 37k km² |
+
+**Works on all six:** no failures; water balance residual ≤ 4e-10 km³/yr; Proceed 12–16 s; simulation 13–15 min
+per planet at this size.
+
+**Findings:**
+- **Domes are back on the Earth-like planets.** Both drain radially from the centre of their largest continent
+  (maps), although the basin shares look Earth-like. The test planet (31415 at 2704 Myr) did not; these are 1,300 Myr
+  older. Basin shares alone do not detect the pattern; judge the maps too.
+- **Low sea level gives integrated drainage.** The dry worlds (sea level ~−3 km) expose the old shelves and margins,
+  and their rivers join into long trunks (largest basin 22–37% of land; Earth's largest continents allow less).
+- **Cold worlds fill their lakes.** PET counts only months above 0 °C, so at −12 °C nearly all rain runs off
+  (ratio 0.91–0.93) and depressions overflow: 34 lakes, 6.3 M km² on 4242 with 115 mm/yr of rain. Sublimation and
+  ice-covered lakes are not modelled.
+- **Lakes too large** on four planets (largest 0.34–2.0 M km²; Caspian 371k): the §6.3 breaching thresholds.
+- **Closed basins rare** everywhere except the small, steep land of 1337 (0–0.8% vs Earth ~18–20%).
+- **Wet land** on the Earth-like planets (1,049–1,254 mm/yr vs ~800): the climate step.
+- The wet hot worlds have little, high land (sea level +1.5–2.1 km): 4.8–10% land, colder than the sea (7777: 8 °C).
+
+#### Fixes after the seed survey (Experimental, 2026-12-12)
+
+The user asked for the survey's issues to be addressed (and set 2,000 Myr as the test simulation length).
+- **Drainage follows the drawn terrain (version 5).** `Hydrology.Elevation` evaluates the elevation function at each
+  vertex (base, profiles and grain detail, with the octaves the mesh resolves: finest wavelength ≈ 2 × the vertex
+  spacing) instead of the per-vertex base + profiles. The difference is small (~80 m rms on land) but on worn-down
+  continents it decides the drainage: on Earth-like 2718 the radial pattern became irregular basins, five largest
+  20% → 30% of the land. Cost ~4 s per evaluation at 25,000 vertices (computed once per Run and reused). The erosion
+  step (§4.3) still routes over its own per-vertex surface; phase D unifies them.
+- **Sill incision (version 5).** An open (overflowing) lake cuts its outlet down over geological time and drains,
+  so after the water balance every open depression becomes breached unless its basin is tectonically active: a
+  member vertex with `faultActivity` ≥ 0.3 or a continental thermal age below 50 Myr (rifts, forelands, young
+  belts). The balance is then rerun (at most 4 passes). Terminal lakes are unaffected; in gameplay they may still
+  rise to their spill point (§6.3 decisions). The two thresholds are constants in `Hydrology`, not in the header.
+- **Sublimation in the potential evaporation (version 5).** Months below 0 °C add the climate's sublimation rate
+  (`FormationClimate.SublimationMmYr0` × e^(0.07·T), ~65 mm/yr at −12 °C), so cold dry land no longer returns ~90%
+  of its precipitation as runoff.
+- **Orographic rain (climate, all versions).** `ClimbRainPerKm` 0.5 → 0.1: the old value rained out ~45% of the
+  passing moisture on a coastal cell 0.9 km up, giving 15,000–23,000 mm/yr on such cells and land wetter than the
+  ocean. At 0.1 a 1 km range takes ~10% of the moisture flux (Western Ghats estimate 5–10%). Earth-like 1618: land
+  maximum 23,268 → 8,026 mm/yr, 99th percentile 6,806 → 3,388. Land by latitude then matches Earth (0–10°: 1,958;
+  10–20°: 1,294; 20–30°: 518 mm/yr); the land mean stays high (1,178) because 59% of that planet's land lies within
+  20° of the equator. Known extreme: a saturated onshore flow climbing a 2.5 km cliff in one cell still condenses
+  ~26 m/yr there (dry cold 4242, the exposed continental slope); 0.2% of its land exceeds 4,000 mm/yr. Saves with a
+  detail.bin keep their stored climate; only saves recomputed on load change.
+- **Rain target uses the open sea (climate).** The global precipitation target's ocean factor counts sea frozen in
+  a season at the moisture step's reduced uptake (0.1). No change on the surveyed planets (open sea above 30% on all).
+- **Tools:** `DrainageMetrics.Measure(…, basinOut)` and `RenderBasins` (basin map of any surface);
+  `SeedSurvey.Rehydrate` (rerun a saved world's hydrology in memory, with maps) and `ClimateCheck` (rerun its climate,
+  precipitation summary); the survey takes a simulation length (menu: 2,000 Myr) and names worlds with their time.
+- **Not changed:** the wet hot planets' small, high land (1.8 oceans on Earth's continental volume floods all but the
+  highest land; its land is colder than its sea through the lapse rate). That follows from the configuration.
+
+#### Seed survey after the fixes (2026-12-12, 2,000 Myr)
+
+Same configurations and seeds, 2,000 Myr (`TectonicsRuns/SeedSurvey_20261212_165112/`; worlds "Survey … at 2000 Myr").
+
+| Planet | Land | Land P mm/yr | Runoff ratio | Largest / five largest basins | Closed basins | Lakes, total / largest km² | Max Q m³/s |
+|---|---|---|---|---|---|---|---|
+| Earth-like 2718 | 26.5% | 668 | 0.42 | 4.4% / 16.0% | 13.0% | 3.2 M / 736k | 51,000 |
+| Earth-like 1618 | 33.1% | 869 | 0.43 | 15.2% / 33.4% | 19.0% | 8.1 M / 3.3 M | 258,000 |
+| Dry cold 4242 | 37.2% | 374 | 0.89 | 47.6% / 60.7% | 61.6% | 8.3 M / 5.3 M | 87,000 |
+| Dry cold 9021 | 31.9% | 475 | 0.86 | 31.7% / 67.0% | 32.3% | 13.3 M / 12.8 M | 92,000 |
+| Wet hot 1337 | 10.2% | 490 | 0.44 | 15.0% / 29.2% | 23.5% | 2.6 M / 2.1 M | 23,000 |
+| Wet hot 7777 | 8.5% | 869 | 0.56 | 26.2% / 49.5% | 41.6% | 1.0 M / 400k | 51,000 |
+
+All six ran without errors; water balance residual ≤ 3.2e-10 km³/yr; Proceed 16–21 s (the elevation function at the
+vertices adds ~4 s); simulation ~6.5–7 min per planet.
+
+- **Fixed:** no radial drainage on any planet; branching, integrated networks (1618 has one Amazon-scale river,
+  258,000 m³/s). Earth-like land precipitation 668–869 mm/yr and runoff ratio 0.42–0.43 (Earth ~800, ~0.4). Closed
+  basins 13–19% of the land on the Earth-like planets (Earth ~18–20%).
+- **Still wrong: giant terminal lakes in cold interiors** (12.8 M km² on 9021, 3.3 M on 1618's northern interior;
+  Caspian 371k). At 2,000 Myr the continents keep deep, broad interior depressions, and in a cold climate a lake must
+  cover most of such a basin before its small evaporation balances the inflow. On Earth closed basins of that size
+  are filled with sediment (Tarim, Chad, the West Siberian plain); here erosion sends all its sediment to the sea
+  (§6.3: accepted for now). Open question for the user: sediment infill of closed depressions (phase D brought
+  forward), or another limit.
+- Cold runoff ratios remain high (0.86–0.89) with sublimation added: below about −10 °C potential evaporation is
+  only tens of mm/yr.
+
+#### Sediment infill of closed depressions (Experimental, 2026-12-12, terrain version 5)
+
+Approved by the user after the survey above. Sediment trapping does not depend on climate: a closed hollow, wet or
+dry, keeps what flows into it until it is full (overflowing water leaves clear). So it is done in `MarginErosion`,
+before the climate, and the sea-level solve accounts for it.
+- **Routing surface:** the erosion's routing (priority flood from the ocean) runs over its eroded base plus the
+  elevation function's own relief at the vertices (function − base at mesh resolution, the surface the hydrology
+  routes over), taken once from the uneroded surface (~4 s). Filling hollows of the base alone missed the lakes: on
+  Dry cold 9021 the base under the 12.8 M km² lake spanned 150 m while the drawn surface dipped 320 m below it.
+- **Basins:** connected non-ocean vertices below their flood level. Everything reaching any of their vertices
+  collects in the basin; it is filled from its lowest vertex up to a flat floor, at most to the spill level, and the
+  rest overflows from the vertex the flood entered by. Stored in `margins.sedimentKm` (raising the base by
+  `SedimentUplift` per km, as marine sediment does); the ledger counts it as deposited.
+- **Active basins** (at least `ActiveBasinShare` = 25% of their area active by the hydrology's sill rule: fault
+  activity ≥ 0.3 or thermal age < 50 Myr) subside as fast as they fill and trap nothing; sediment passes through, so
+  rift lakes survive. A rule of any active vertex was too strict (Wet hot 1337: 5 of 158 vertices kept a 2 M km² lake).
+
+Rerun in memory on the six 2,000 Myr survey worlds (`SeedSurvey.Redetail`, saves unchanged):
+
+| Planet | Largest lake before → after (km²) | Lakes total after | Closed basins before → after | Five largest basins after |
+|---|---|---|---|---|
+| Earth-like 2718 | 736k → 197k | 1.8 M | 13.0% → 8.8% | 14.9% |
+| Earth-like 1618 | 3.3 M → 748k | 1.3 M | 19.0% → 2.3% | 41.8% |
+| Dry cold 4242 | 5.3 M → 7.6 M | 10.9 M | 61.6% → 61.0% | 56.0% |
+| Dry cold 9021 | 12.8 M → 107k | 0.6 M | 32.3% → 2.3% | 63.8% |
+| Wet hot 1337 | 2.1 M → 500k | 0.8 M | 23.5% → 6.8% | 28.9% |
+| Wet hot 7777 | 400k → 42k | 0.1 M | 41.6% → 3.4% | 56.7% |
+
+Water balance residual ≤ 1e-10 km³/yr on all six; nearly every fed basin is filled to its spill level (e.g. 1618:
+607 of 611). Erosion takes ~6 s instead of ~2.4 s (the function evaluation); the detail pass rerun took 33–40 s in
+`Redetail`. Repeated runs give identical statistics (9021 and 7777 unchanged by the active-share change).
+- **Remaining large lakes** are not climate artefacts: 1618's is an enclosed below-sea basin 4.8 km deep on
+  continental crust, a cut-off piece of ocean (Black Sea, Caspian), only partly filled; 4242's sits on old ocean floor
+  exposed by the dry world's low sea level (−3.3 km), 13% of the planet, with no continental crust to erode nearby.
+- **Trade-off, Open (question for the user):** closed basins fell to 2–9% of the land on four planets (Earth ~18–20%).
+  Erosion's volume is an end state of the planet's whole history, enough to fill every hollow to its rim, and the
+  model has no arid-climate limit on supply or tectonic rim uplift (Great Basin, Tibet, the Altiplano). Options: (a)
+  accept; (b) scale the sediment a basin traps by its formation-climate runoff (arid basins receive little), which
+  needs the climate before erosion (the climate would then run twice, or once on the uneroded surface); (c) widen
+  "active" to the hydrology's endorheic regions near young belts.
+- Not checked yet: the elevation agreement test with the new sediment field; a fresh Proceed (only in-memory reruns).
+
+**Delivery limited by aridity (option (b), chosen by the user 2026-12-12; Experimental).** Before erosion the formation
+climate is run once on the uneroded surface (~9–11 s) and turned into runoff by the hydrology's rule
+(`Hydrology.RunoffMm`). Each closed basin receives the share min(1, R̄ / `DeliveryRunoffMm`) of its catchment's
+erosion, R̄ being the mean runoff of everything that reaches it (overflow from basins upstream included); land whose
+drainage first reaches the basin keeps the rest as crust (its erosion does not happen: dry land erodes little and
+stores what moves in fans), so the ledger stays closed. The routing found before the correction is kept. The final
+climate still runs after erosion, so the climate runs twice: Proceed takes ~12 s longer.
+
+| Planet | Largest lake (km²) | Lakes total | Closed basins | Five largest basins | Crust kept by aridity |
+|---|---|---|---|---|---|
+| Earth-like 2718 | 197k | 1.7 M | 8.1% | 16.6% | 2.6e8 km³ (26% of erosion) |
+| Earth-like 1618 | 748k (inland sea) | 1.7 M | 2.7% | 35.1% | 3.5e8 km³ |
+| Dry cold 4242 | 211k | 3.2 M | 27.3% | 21.0% | 1.7e9 km³ |
+| Dry cold 9021 | 1.8 M | 2.5 M | 13.7% | 39.6% | — |
+| Wet hot 1337 | 485k | 0.8 M | 7.1% | 29.5% | — |
+| Wet hot 7777 | 208k | 0.5 M | 30.0% | 40.7% | — |
+
+(`DeliveryRunoffMm` = 100 mm/yr; residual ≤ 3.2e-10 km³/yr on all six; the detail pass rerun took 43–50 s.)
+- Dry worlds keep closed basins again; Earth-like planets stay at 3–8% (Earth ~18–20%).
+- Sweep on the Earth-like worlds: a reference of 300 or 1,000 mm/yr raises 1618's closed share to 14–15%, but brings
+  back its 3 M km² lake, because they are the same basin: a cold interior basin with moderate runoff. On Earth closed
+  basins are deserts and their lakes small; a basin collecting that much water would overflow and drain. Kept at 100.
+- 9021 has a 1.8 M km² terminal lake again (a cold, arid basin left mostly unfilled, where low evaporation needs a large
+  surface). Open: whether cold terminal lakes need a further limit (frozen lakes evaporating less but also receiving
+  meltwater only in summer).
+- Open: the Earth-like closed-basin share. It likely reflects how little true desert the formation climate makes on
+  these planets; check the arid land share before changing erosion further.
+
+#### Waterfalls and maximum river steepness (user requirement, 2026-12-12; Open, for the ground LOD)
+
+The user wants rivers to have a maximum steepness: where a river would be steeper, it forms a waterfall instead.
+- **Not at this stage.** A waterfall is a sub-kilometre feature; mesh vertices are ~150 km apart, so every route
+  segment averages its drop over 150 km and none is steep. Nothing is visible from orbit (orbital visibility rule), and
+  nothing needs storing: the receiver graph and the elevation function determine where the steep reaches are, so the
+  ground LOD can derive them deterministically.
+- **Where it belongs:** valley carving (phase C), when channels get an elevation profile z_c(s) at the LOD's
+  resolution. Proposed: a maximum channel gradient depending on discharge (large rivers grade gently: S_max ∝ Q^−0.3 to
+  −0.5, as in Earth's concave long profiles, with a floor for small streams); where the terrain's drop along the route
+  exceeds what S_max allows, the channel stays graded and the excess drop is concentrated in vertical steps
+  (knickpoints) at the lips of the steep reach: fault scarps, escarpments, plateau edges, hanging valleys left by ice
+  (feature profiles and the ice field give these). A step is a waterfall above a height threshold, rapids below.
+- **Data later:** knickpoints are derived, not stored; a debug overlay can list them once LOD carving exists.
+
+#### Phase B: lakes in the Natural view
+
+The shader needs a water level per location: S everywhere, or the lake level inside a lake. Proposed: a per-vertex
+lake level, with each triangle taking the highest level of its lake vertices. Water is drawn where the elevation is
+below that level. Shorelines are mesh-accurate at orbit; finer LODs refine them. Lake water at the same depth reads
+like the ocean's (shelf tint and so on). Salt-flat tint for dry closed basins belongs to §5.2. CPU twin for
+ground-level and land/water queries; the agreement test gains a lake check.
+
+#### Phase C: valley carving (elevation function version 5) — deferred (orbital visibility rule, 2026-12-12)
+
+Trunks become a new feature class, `River` (appended to `FeatureType`). They reach every pixel through the existing
+per-triangle segment lists (§4.2.3), so carving is exact at every LOD and agrees between GPU and CPU.
+- **Channel elevation z_c(s)** along each trunk: the vertex elevations, made monotone downstream (a running minimum
+  with a small minimum slope) and ending at the drainage base. A route that crosses a filled saddle cuts a gorge, as
+  antecedent rivers do. Inside lakes there is no carving.
+- **Valley:** elevation = min(terrain, z_c(s) + valley(d)), where d is the distance to the axis. The floor width and
+  depth scale with formation discharge (hydraulic geometry, width ∝ Q^0.5) and with relief amplitude. The axis is the
+  *valley*, not the channel: the floor spans the corridor, so finer LODs can still place the channel.
+- **Noise near the channel:** detail′ is damped toward the axis, so the valley floor descends monotonically at any
+  octave count (§6.2: terrain rises away from channels, noise kept inside that constraint).
+- Versions: worlds saved at version 4 keep version 4. Rerun the agreement test (GPU vs CPU, land/water), and add a
+  check that z_c is monotone, sampled along every trunk.
+- Cost: likely a few thousand extra segments (8,882 today). Measure the redraw time and the CPU `ElevationKm` cost.
+
+#### Phase D: sediment at real mouths
+
+`MarginErosion` uses phase A's routing (2) since it runs before the climate; closed depressions trap sediment (see
+"Sediment infill" above, done). Its mouths then coincide with the river mouths. Deltas sized by formation discharge and sediment belong to the coastlines step (§7).
+
+#### Later (not in this plan)
+
+- Gameplay discharge: one pass in stored order over the fixed graph with the gameplay runoff (§6.1), plus lake levels
+  from the same water balance. It needs a gameplay climate first.
+- Finer-LOD tributaries (§6.2). They read: receivers, depressions, trunk corridors, formation runoff and climate,
+  crust composition (erodibility) and relief. Drainage density can then be derived from these, with no new stored
+  field.
+
+#### Questions put to the user (answered 2026-12-12, see the top of this section)
+
+1. **Lake levels in gameplay** (§9 question 3). Proposed: a lake that existed at formation may rise and fall within its
+   depression, up to its spill level. A wetter climate never fills a dry basin. Above the spill level it overflows
+   along the stored spill route, so a dry valley can become a river (a wadi flowing again). Is that within "rivers stay
+   where they are"?
+2. **Erosion and terminal basins.** `MarginErosion` runs before the climate, so it can't know which basins are
+   terminal. Its sediment passes through them to the sea. Accept for now, or run erosion → climate → hydrology →
+   erosion again (≈ +2 s, and the climate would see slightly different land)?
+3. **Shelf drainage depth.** S − 0.13 km by default, or bound it by how far gameplay sea level may fall (§9 question 8)?
+4. **Breaching thresholds** (50 m, 2 vertices) and the **trunk threshold** (100,000 km²): first guesses, to be tuned on
+   the measured depression and trunk counts.
+
 ## 7. Coastlines and other things visible from space
 
 Coastline character comes from the margin type, through the features and fields above:
@@ -972,3 +1692,18 @@ cost measured at 20k vertices and at the largest supported mesh.
     the surface). Options: raise the default water amount; raise the tectonics default for initial continental crust
     (a settings change, but it needs the batch comparison against the baseline); or accept smaller land on such
     planets. Open: measure on several seeds first.
+11. **Continental drainage structure (2026-12-12, §6.3 findings).** The base level of §4.3's erosion rises with
+    distance from the coast, which makes every continent a dome with radial drainage: the largest basin is 2% of the
+    land (Earth's Amazon ~4.7%), and closed basins cover 2.8% (Earth ~18–20%). Options: (a) let erosion keep the
+    long-wavelength shape of the uneroded surface (erode the short wavelengths, with interior lows staying low); (b)
+    model rims and sags explicitly (passive-margin escarpments and rift shoulders; cratonic sag basins from the
+    crust's age and thickness); (c) accept. **(a) chosen by the user (2026-12-12) and implemented as version 5
+    (§4.3.1). It did not fix the drainage: the uneroded continents are already domes.** Open again: next options are
+    (d) flow-dependent erosion (stream power on the mesh, an implicit O(n) solver per step, which lets big rivers
+    capture their neighbours), (b) above, or both. **(d) chosen and built (§4.3.2): it gains little on its own (five
+    largest basins 9.7% → ~11% without flattening the land).** Open: the dome itself. One physical candidate for (b):
+    old continental lithosphere is cold and subsides thermally (on Earth, old platforms and sag basins lie lower
+    than young, warm crust), while the tectonic elevation ignores the continents' thermal state. **Resolved
+    (2026-12-12, §4.3.3): the cause was a bug, the inverted erosion clock. With it fixed, the largest basins are
+    Earth-like (3.2% and 14.2% of the land). The thermal offset is kept as physically grounded; stream power was removed.**
+    Still open: closed basins cover only 2.8% of the land (Earth ~18–20%).

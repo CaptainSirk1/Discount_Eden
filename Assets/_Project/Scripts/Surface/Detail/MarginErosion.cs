@@ -35,6 +35,9 @@ namespace PlanetGen.Surface.Detail
     ///    passive: shelf filled to the shelf break out to <see cref="ShelfReachKm"/>, then the continental rise, then
     ///    a deep-sea fan; transform and young rift: the mouth's upper slope, then rise and fan; active: a forearc at the
     ///    mouth, the rest subducted (a sink, reported).
+    ///    Version 5: closed depressions on land trap what reaches them, in proportion to the runoff reaching them
+    ///    (<see cref="DeliveryRunoffMm"/>; the rest of their catchment's erosion does not happen) (filled from the lowest vertex up, at most to
+    ///    the spill level; the rest overflows), except active ones (rifts, young belts), which subside as they fill.
     /// 6. Sea level: the steps above depend on it and it depends on them (sediment fills the basins and raises it), so
     ///    it is solved for: bisection on S such that the water volume over the resulting surface gives S.
     ///
@@ -53,6 +56,22 @@ namespace PlanetGen.Surface.Detail
         /// flat, and thicker crust stays higher (so the interior follows the geology rather than the coast distance).</summary>
         public const float ResidualRelief = 0.1f;
         public const float MinContinentalKm = 25f;          // erosion never thins continental crust below this
+        // version 5 (FINAL_DETAIL_PASS.md §4.3.1): erosion keeps the continent's long-wavelength shape
+        /// <summary>Gaussian scale (km) separating the long-wavelength shape of the land, which erosion lowers slowly
+        /// (it is held up by the crust's thickness), from the short-wavelength relief, which it wears down.</summary>
+        public const float LongWaveKm = 600f;
+        public const float LongTauMyr = 300f;
+        /// <summary>Share of the long-wavelength height above sea level that even the oldest crust keeps.</summary>
+        public static float LongResidual = 0.2f;
+        /// <summary>Version 5: a closed depression with at least this share of its area active (rifting, young crust:
+        /// Hydrology's rule per vertex) subsides as fast as it fills and traps no sediment.</summary>
+        public const float ActiveBasinShare = 0.25f;
+        /// <summary>Version 5: catchment mean runoff (mm/yr) at which a closed basin receives all the sediment its
+        /// catchment can give; below it, the share delivered is runoff / this, and the rest of the catchment's erosion
+        /// does not happen (dry land erodes little and stores what moves in fans). A first guess (§6.3).</summary>
+        public const float DeliveryRunoffMm = 100f;
+        /// <summary>Land rises from sea level at the coast over this scale (km): the coastal plain.</summary>
+        public const float CoastalPlainKm = 200f;
         // sediment
         public const float CrustDensity = 2.8f, SedimentDensity = 2.4f;
         /// <summary>Rise of the sea floor per km of sediment under water (Airy: (ρm − ρs)/(ρm − ρw), 3.3, 2.4, 1.03).</summary>
@@ -71,14 +90,20 @@ namespace PlanetGen.Surface.Detail
         {
             public float seaLevelKm, initialSeaLevelKm;
             public double stretchedKm3, erodedKm3, depositedKm3, subductedKm3, lostKm3;   // sediment volumes are bulk
+            /// <summary>Version 5: sediment trapped in closed depressions on land (part of depositedKm3), the number of
+            /// depressions that received any, and how many of those it filled to their spill level.</summary>
+            public double basinKm3, retainedKm3;
+            public int basinsFed, basinsFilled;
             public int mouths, evaluations;
             public long ms;
         }
 
         /// <summary>Fills d.crustChangeKm, d.sedimentKm and d.marginType. inp: the version 3 elevation inputs of this
         /// geology and descriptors (before any erosion).</summary>
-        public static Stats Run(GeologicalSnapshot s, TerrainDescriptors d, ElevationInputs inp, float liquidWaterKm3)
+        public static Stats Run(GeologicalSnapshot s, TerrainDescriptors d, ElevationInputs inp, float liquidWaterKm3, TerrainSettings terrain,
+                                float[] runoffMm = null)
         {
+            int terrainVersion = terrain.version;
             var sw = System.Diagnostics.Stopwatch.StartNew();
             var st = new Stats();
             int n = s.VertexCount;
@@ -98,6 +123,12 @@ namespace PlanetGen.Surface.Detail
             var t0 = s.crustThicknessKm;
             var age = new float[n]; var prof = new float[n];
             for (int i = 0; i < n; i++) { age[i] = inp.ocean[i].x; prof[i] = inp.vertexProfileKm[i]; }
+            if (terrainVersion >= 5)
+            {
+                // the continents' thermal offset (§4.3.3) is a fixed per-vertex term, like the feature profiles
+                var thermal = ContinentalThermal.OffsetKm(s, adj.vertexArea);
+                for (int i = 0; i < n; i++) prof[i] += thermal[i];
+            }
             var cont = new bool[n];
             for (int i = 0; i < n; i++) cont[i] = TMath.CrustFrac(t0[i], P) >= 0.5f;
 
@@ -147,13 +178,38 @@ namespace PlanetGen.Surface.Detail
 
             // time since the last mountain building (never: the crust's age)
             var quiet = new float[n];
-            for (int i = 0; i < n; i++) quiet[i] = s.lastOrogenyMyr[i] >= 0f ? s.lastOrogenyMyr[i] : s.crustAgeMyr[i];
+            // version 4 read lastOrogenyMyr (a simulation time) as an elapsed time; kept for version 4 worlds,
+            // fixed from version 5 (§4.3.3)
+            for (int i = 0; i < n; i++)
+                quiet[i] = terrainVersion >= 5 ? ContinentalThermal.ThermalAgeMyr(s, i)
+                         : s.lastOrogenyMyr[i] >= 0f ? s.lastOrogenyMyr[i] : s.crustAgeMyr[i];
+
+            // version 5: the long-wavelength elevation of the land, smoothed over continental land only (so the coast's
+            // drop does not round the continent into a dome)
+            float[] longKm = null;
+            if (terrainVersion >= 5) longKm = LongWave(e0, cont, st.initialSeaLevelKm, adj, edgeKm, n);
+
+            // version 5: closed depressions trap sediment, except where they subside as fast as they fill (the same
+            // activity rule as the hydrology's sill incision, Hydrology.ActiveFaultActivity / ActiveBasinMyr)
+            bool[] active = null;
+            float[] relief = null;
+            if (terrainVersion >= 5)
+            {
+                active = new bool[n];
+                for (int i = 0; i < n; i++)
+                    active[i] = s.faultActivity[i] >= Hydrology.ActiveFaultActivity || quiet[i] < Hydrology.ActiveBasinMyr;
+                // the hollows the hydrology sees are those of the drawn surface (the elevation function at mesh
+                // resolution), not of the base alone: route and fill over base + the function's own relief, taken once
+                // from the uneroded surface (it hardly depends on the base)
+                relief = Hydrology.Elevation(s, inp, terrain);
+                for (int i = 0; i < n; i++) relief[i] -= inp.baseKm[i] + inp.vertexProfileKm[i];
+            }
 
             var ws = new Work(n);
             float Evaluate(float S)
             {
                 st.evaluations++;
-                ErodeAndDeposit(S, n, adj, edgeKm, area, thick, cont, quiet, margin, d.plate, age, prof, P, ws);
+                ErodeAndDeposit(S, n, adj, edgeKm, area, thick, cont, quiet, margin, d.plate, age, prof, P, longKm, active, relief, runoffMm, ws);
                 return FormationClimate.SeaLevel(ws.elev, area, liquidWaterKm3);
             }
 
@@ -176,6 +232,7 @@ namespace PlanetGen.Surface.Detail
             for (int i = 0; i < n; i++) { d.crustChangeKm[i] = ws.thick[i] - t0[i]; d.sedimentKm[i] = ws.sed[i]; }
             st.erodedKm3 = ws.erodedKm3; st.depositedKm3 = ws.depositedKm3; st.subductedKm3 = ws.subductedKm3;
             st.lostKm3 = ws.lostKm3; st.mouths = ws.mouths;
+            st.basinKm3 = ws.basinKm3; st.retainedKm3 = ws.retainedKm3; st.basinsFed = ws.basinsFed; st.basinsFilled = ws.basinsFilled;
             d.header.hasMargins = true;
             d.header.marginSeaLevelKm = st.seaLevelKm;
             d.header.erodedKm3 = (float)st.erodedKm3; d.header.depositedKm3 = (float)st.depositedKm3;
@@ -190,8 +247,15 @@ namespace PlanetGen.Surface.Detail
             public readonly float[] thick, sed, elev, flux, coastKm;
             public readonly int[] recv, comp, order;
             public readonly bool[] marine;
-            public double erodedKm3, depositedKm3, subductedKm3, lostKm3;
-            public int mouths;
+            public double erodedKm3, depositedKm3, subductedKm3, lostKm3, basinKm3, retainedKm3;
+            public int mouths, basinsFed, basinsFilled;
+            public readonly int[] dep, posOf;
+            public readonly List<int> basinStart = new List<int>(), basinMembers = new List<int>(), basinHead = new List<int>();
+            public readonly List<bool> basinActive = new List<bool>();
+            public readonly List<double> basinSed = new List<double>(), basinWater = new List<double>(), basinCatch = new List<double>();
+            public readonly List<float> basinDelivery = new List<float>();
+            public double[] water, catchKm2;
+            public int[] firstBasin;
             public readonly MinHeap heap = new MinHeap();
             public readonly Dictionary<int, float> dist = new Dictionary<int, float>();
             public readonly List<int> visited = new List<int>();
@@ -199,13 +263,16 @@ namespace PlanetGen.Surface.Detail
             {
                 thick = new float[n]; sed = new float[n]; elev = new float[n]; flux = new float[n]; coastKm = new float[n];
                 recv = new int[n]; comp = new int[n]; order = new int[n]; marine = new bool[n];
+                dep = new int[n]; posOf = new int[n];
             }
         }
 
         static void ErodeAndDeposit(float S, int n, MeshAdjacency adj, float[] edgeKm, float[] area, float[] thick0, bool[] cont,
-                                    float[] quiet, byte[] margin, int[] plate, float[] age, float[] prof, TectonicParams P, Work w)
+                                    float[] quiet, byte[] margin, int[] plate, float[] age, float[] prof, TectonicParams P,
+                                    float[] longKm, bool[] active, float[] relief, float[] runoffMm, Work w)
         {
-            w.erodedKm3 = w.depositedKm3 = w.subductedKm3 = w.lostKm3 = 0; w.mouths = 0;
+            w.erodedKm3 = w.depositedKm3 = w.subductedKm3 = w.lostKm3 = w.basinKm3 = w.retainedKm3 = 0;
+            w.mouths = w.basinsFed = w.basinsFilled = 0;
             for (int i = 0; i < n; i++)
             {
                 w.thick[i] = thick0[i]; w.sed[i] = 0f; w.flux[i] = 0f;
@@ -260,9 +327,23 @@ namespace PlanetGen.Surface.Detail
                 if (!cont[i] || w.marine[i]) continue;
                 float H0 = w.elev[i] - S;
                 float dC = w.coastKm[i] == float.MaxValue ? 1e5f : w.coastKm[i];
-                float Hb = BaseLevelInteriorKm * (1f - math.exp(-dC / BaseLevelScaleKm));
-                if (H0 <= Hb) continue;
-                float target = S + Hb + (H0 - Hb) * math.max(math.exp(-quiet[i] / ErosionTauMyr), ResidualRelief);
+                float target;
+                if (longKm != null)
+                {
+                    // version 5: long and short wavelengths decay separately; interior lows stay low
+                    float L = longKm[i] - S, r = H0 - L;
+                    float kS = math.max(math.exp(-quiet[i] / ErosionTauMyr), ResidualRelief);
+                    float kL = math.max(math.exp(-quiet[i] / LongTauMyr), LongResidual);
+                    float Ht = math.max(0f, kL * L + kS * r) * (1f - math.exp(-dC / CoastalPlainKm));
+                    if (H0 <= Ht) continue;
+                    target = S + Ht;
+                }
+                else
+                {
+                    float Hb = BaseLevelInteriorKm * (1f - math.exp(-dC / BaseLevelScaleKm));
+                    if (H0 <= Hb) continue;
+                    target = S + Hb + (H0 - Hb) * math.max(math.exp(-quiet[i] / ErosionTauMyr), ResidualRelief);
+                }
                 float tMin = math.min(thick0[i], MinContinentalKm);
                 float tNew;
                 if (TMath.ElevationKm(tMin, age[i], P) + prof[i] >= target) tNew = tMin;
@@ -299,13 +380,27 @@ namespace PlanetGen.Surface.Detail
                 {
                     int u = adj.nb[k];
                     if (w.marine[u] || w.recv[u] >= 0) continue;
-                    float lu = math.max(w.elev[u], lv);
+                    float lu = math.max(w.elev[u] + (relief != null ? relief[u] : 0f), lv);
                     w.recv[u] = v; fill[u] = lu; heap.Push(lu, u);
                 }
             }
+            if (active != null) FindBasins(n, count, adj, area, fill, active, relief, w);
+            if (active != null && runoffMm != null)
+                LimitByDelivery(n, count, area, thick0, age, prof, P, runoffMm, w);
             for (int q = count - 1; q >= 0; q--)
             {
                 int v = w.order[q];
+                int c = active != null ? w.dep[v] : -1;
+                if (c >= 0)
+                {
+                    // a closed depression collects everything reaching any of its vertices; its head (the vertex the
+                    // flood entered by) is processed last and fills it, the rest overflows from the head
+                    w.basinSed[c] += w.flux[v]; w.flux[v] = 0f;
+                    if (v != w.basinHead[c]) continue;
+                    double V = w.basinSed[c];
+                    if (V > 0) V = FillBasin(c, V, fill, area, relief, w);
+                    w.flux[v] = (float)V;
+                }
                 if (w.flux[v] > 0f && w.recv[v] >= 0) { w.flux[w.recv[v]] += w.flux[v]; w.flux[v] = 0f; }
             }
             // land that drains nowhere (no ocean reachable): its sediment is not placed
@@ -327,6 +422,159 @@ namespace PlanetGen.Surface.Detail
                 // what the plate's ocean can't hold travels with it to a subduction zone (deep-sea sediment is recycled)
                 if (V > 0) w.subductedKm3 += V;
             }
+        }
+
+        /// <summary>Long-wavelength elevation (km): repeated one-ring averages over continental land (at the uneroded
+        /// sea level), about a Gaussian of <see cref="LongWaveKm"/>; the pass count follows the mesh spacing (each pass
+        /// adds ~3h²/7 of variance per axis). Other vertices keep their own elevation.</summary>
+        static float[] LongWave(float[] e0, bool[] cont, float sea, MeshAdjacency adj, float[] edgeKm, int n)
+        {
+            double hSum = 0; for (int k = 0; k < edgeKm.Length; k++) hSum += edgeKm[k];
+            float h = (float)(hSum / math.max(edgeKm.Length, 1));
+            int passes = math.max(1, (int)math.round(7f * LongWaveKm * LongWaveKm / (3f * h * h)));
+            var mask = new bool[n];
+            for (int i = 0; i < n; i++) mask[i] = cont[i] && e0[i] >= sea;
+            var a = (float[])e0.Clone(); var b = (float[])e0.Clone();
+            for (int p = 0; p < passes; p++)
+            {
+                for (int i = 0; i < n; i++)
+                {
+                    if (!mask[i]) continue;
+                    float sum = a[i]; int c = 1;
+                    for (int k = adj.start[i]; k < adj.start[i + 1]; k++)
+                    {
+                        int j = adj.nb[k];
+                        if (mask[j]) { sum += a[j]; c++; }
+                    }
+                    b[i] = sum / c;
+                }
+                (a, b) = (b, a);
+            }
+            return a;
+        }
+
+        /// <summary>Version 5: the closed depressions of the flooded surface (§6.3): connected non-marine vertices below
+        /// their flood level (fill), one level per depression. A depression with at least ActiveBasinShare of its area
+        /// active subsides as fast as it fills and is skipped (w.dep −1). Its head is its first vertex in flood order.</summary>
+        static void FindBasins(int n, int count, MeshAdjacency adj, float[] area, float[] fill, bool[] active, float[] relief, Work w)
+        {
+            w.basinStart.Clear(); w.basinMembers.Clear(); w.basinHead.Clear(); w.basinActive.Clear(); w.basinSed.Clear();
+            for (int i = 0; i < n; i++) { w.dep[i] = -1; w.posOf[i] = int.MaxValue; }
+            for (int q = 0; q < count; q++) w.posOf[w.order[q]] = q;
+            var stack = new Stack<int>();
+            for (int i = 0; i < n; i++)
+            {
+                if (w.marine[i] || w.dep[i] >= 0 || !(fill[i] > w.elev[i] + relief[i]) || w.posOf[i] == int.MaxValue) continue;
+                int c = w.basinHead.Count, head = i; double actA = 0, allA = 0;
+                w.basinStart.Add(w.basinMembers.Count);
+                w.dep[i] = c; stack.Push(i);
+                while (stack.Count > 0)
+                {
+                    int v = stack.Pop(); w.basinMembers.Add(v);
+                    allA += area[v]; if (active[v]) actA += area[v];
+                    if (w.posOf[v] < w.posOf[head]) head = v;
+                    for (int k = adj.start[v]; k < adj.start[v + 1]; k++)
+                    {
+                        int u = adj.nb[k];
+                        if (w.dep[u] < 0 && !w.marine[u] && fill[u] == fill[i] && fill[u] > w.elev[u] + relief[u]) { w.dep[u] = c; stack.Push(u); }
+                    }
+                }
+                w.basinHead.Add(head); w.basinActive.Add(actA >= ActiveBasinShare * allA); w.basinSed.Add(0);
+            }
+            w.basinStart.Add(w.basinMembers.Count);
+            // active depressions pass their sediment through, as before version 5
+            for (int i = 0; i < n; i++) if (w.dep[i] >= 0 && w.basinActive[w.dep[i]]) w.dep[i] = -1;
+        }
+
+        /// <summary>Version 5: the share of its catchment's erosion a closed basin receives, from the catchment's mean
+        /// formation runoff (water collected like the sediment: everything reaching the basin, including overflow from
+        /// basins upstream). Land whose drainage first reaches a basin keeps the undelivered share of its erosion as
+        /// crust (its elevation is raised back; the routing found above is kept).</summary>
+        static void LimitByDelivery(int n, int count, float[] area, float[] thick0, float[] age, float[] prof,
+                                    TectonicParams P, float[] runoffMm, Work w)
+        {
+            if (w.water == null) { w.water = new double[n]; w.catchKm2 = new double[n]; w.firstBasin = new int[n]; }
+            int nb = w.basinHead.Count;
+            w.basinWater.Clear(); w.basinCatch.Clear(); w.basinDelivery.Clear();
+            for (int c = 0; c < nb; c++) { w.basinWater.Add(0); w.basinCatch.Add(0); w.basinDelivery.Add(1f); }
+            for (int i = 0; i < n; i++)
+            {
+                w.firstBasin[i] = -1;
+                bool land = !w.marine[i];
+                w.water[i] = land ? math.max(0f, runoffMm[i]) * area[i] : 0; w.catchKm2[i] = land ? area[i] : 0;
+            }
+            for (int q = count - 1; q >= 0; q--)
+            {
+                int v = w.order[q], c = w.dep[v];
+                if (c >= 0)
+                {
+                    w.basinWater[c] += w.water[v]; w.basinCatch[c] += w.catchKm2[v]; w.water[v] = w.catchKm2[v] = 0;
+                    if (v != w.basinHead[c]) continue;
+                    double mean = w.basinCatch[c] > 0 ? w.basinWater[c] / w.basinCatch[c] : 0;
+                    w.basinDelivery[c] = math.saturate((float)(mean / DeliveryRunoffMm));
+                    w.water[v] = w.basinWater[c]; w.catchKm2[v] = w.basinCatch[c];
+                }
+                int r = w.recv[v];
+                if (r >= 0 && !w.marine[r]) { w.water[r] += w.water[v]; w.catchKm2[r] += w.catchKm2[v]; w.water[v] = w.catchKm2[v] = 0; }
+            }
+            for (int q = 0; q < count; q++)
+            {
+                int v = w.order[q], r = w.recv[v];
+                w.firstBasin[v] = w.dep[v] >= 0 ? w.dep[v] : r >= 0 ? w.firstBasin[r] : -1;
+            }
+            for (int i = 0; i < n; i++)
+            {
+                int c = w.firstBasin[i];
+                if (c < 0 || w.flux[i] <= 0f) continue;
+                float k = w.basinDelivery[c];
+                if (k >= 1f) continue;
+                double keep = (thick0[i] - w.thick[i]) * area[i] * (1f - k);
+                w.thick[i] += (thick0[i] - w.thick[i]) * (1f - k);
+                w.elev[i] = TMath.ElevationKm(w.thick[i], age[i], P) + prof[i];
+                w.flux[i] *= k;
+                w.erodedKm3 -= keep; w.retainedKm3 += keep;
+            }
+        }
+
+        /// <summary>Fills depression c from its lowest vertex up with bulk sediment volume V (km³), a flat floor at the
+        /// level where it runs out, at most the spill level; returns what overflows.</summary>
+        static double FillBasin(int c, double V, float[] fill, float[] area, float[] relief, Work w)
+        {
+            int a = w.basinStart[c], b = w.basinStart[c + 1];
+            float L = fill[w.basinHead[c]];
+            double Room(float level)
+            {
+                double r = 0;
+                for (int j = a; j < b; j++) { int v = w.basinMembers[j]; r += math.max(0f, level - w.elev[v] - relief[v]) * area[v]; }
+                return r / SedimentUplift;
+            }
+            w.basinsFed++;
+            double cap = Room(L);
+            float top = L;
+            if (V >= cap) { w.basinsFilled++; }
+            else
+            {
+                float lo = float.MaxValue;
+                for (int j = a; j < b; j++) { int v = w.basinMembers[j]; lo = math.min(lo, w.elev[v] + relief[v]); }
+                float hi = L;
+                for (int it = 0; it < 40; it++)
+                {
+                    float m = 0.5f * (lo + hi);
+                    if (Room(m) < V) lo = m; else hi = m;
+                }
+                top = lo;
+            }
+            double put = 0;
+            for (int j = a; j < b; j++)
+            {
+                int v = w.basinMembers[j];
+                float dz = math.max(0f, top - w.elev[v] - relief[v]);
+                if (dz <= 0f) continue;
+                w.sed[v] += dz / SedimentUplift; w.elev[v] += dz;
+                put += dz / SedimentUplift * area[v];
+            }
+            w.depositedKm3 += put; w.basinKm3 += put;
+            return math.max(0.0, V - put);
         }
 
         static double FillTo(int v, float levelKm, double V, float[] area, Work w)
@@ -439,7 +687,7 @@ namespace PlanetGen.Surface.Detail
         }
 
         /// <summary>Binary min-heap of (key, vertex), ties broken by vertex index (deterministic).</summary>
-        sealed class MinHeap
+        internal sealed class MinHeap
         {
             readonly List<(float k, int v)> _a = new List<(float, int)>();
             public int Count => _a.Count;

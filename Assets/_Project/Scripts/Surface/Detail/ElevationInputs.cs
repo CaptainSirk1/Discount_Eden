@@ -104,9 +104,12 @@ namespace PlanetGen.Surface.Detail
             // continents are unchanged and margins blend by crust fraction); open-ocean vertices (themselves and all
             // neighbours oceanic) smoothed
             var e = new float[n]; var ocean = new bool[n];
+            // version 5: the continents' thermal state (§4.3.3)
+            var thermal = terrainVersion >= 5 ? ContinentalThermal.OffsetKm(s, adj.vertexArea) : null;
             for (int i = 0; i < n; i++)
             {
-                e[i] = TMath.ElevationKm(thick[i], oceanF[i].x, P) + (margins ? MarginErosion.SedimentUplift * d.sedimentKm[i] : 0f);
+                e[i] = TMath.ElevationKm(thick[i], oceanF[i].x, P) + (margins ? MarginErosion.SedimentUplift * d.sedimentKm[i] : 0f)
+                     + (thermal != null ? thermal[i] : 0f);
                 ocean[i] = oceanF[i].y > 0.5f;
             }
             var open = new bool[n];
