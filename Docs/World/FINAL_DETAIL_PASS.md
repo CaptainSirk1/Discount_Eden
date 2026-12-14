@@ -851,6 +851,67 @@ valley edges; a crisscross pattern up close; valleys ending short of lakes in a 
   saved worlds. Version 6 worlds rebuild valleys on load. Erosion was computed against the earlier valleys; small
   difference, not measured.
 
+### 4.6 Erosion prototype on a fine grid (Experimental, editor-only, 2026-12-13)
+
+**Why.** Version 6 builds the terrain from separately designed layers: the tectonic base, drainage valleys and
+per-style noise. Each is reasonable, but nothing makes them agree. The result "almost looks right" but doesn't hold up
+close: lowland coasts and salt-flat edges follow the smooth base, and the ridges and texture are rules, not
+consequences. Earth's landscape is one process at every scale: uplift against erosion and deposition. The user
+approved a prototype that simulates that once, on a fine grid. It is the "fine height layer" planned provisionally in
+`EARTH_BASELINE.md`. The version 6 work is kept on the branch `terrain-v6-valleys`.
+
+**Prototype** (`World/Editor/ErosionPrototype.cs`; nothing in the game uses it):
+- **Grid:** equiangular cube-sphere, N² × 6 cells (N 512: ~19.5 km; N 1024: ~9.8 km). 8 neighbours each, continued
+  across face edges.
+- **Start:** the version 6 smooth base (Clough–Tocher, no valleys or noise) plus hashed white noise (20 m × (1 +
+  relief amplitude)) to seed channels.
+- **Each iteration** (dt 0.2 Myr, 120 iterations):
+  1. Priority flood from the sea gives an ε-filled surface, the processing order and steepest-descent receivers.
+  2. Drainage area by multiple flow directions (share ∝ slope², so channels aren't locked to the 8 grid directions).
+  3. Stream-power incision, implicit (Braun and Willett 2013): rate K·A^0.5·S, K 0.6 × style factor (young orogen 1
+     … platform 0.4). Closed-basin cells fill 5% of their depth below spill per iteration (sediment).
+  4. Hillslope diffusion, D 0.6 km²/Myr × style factor (old orogen 2, young 0.5).
+  5. **Uplift balancing erosion at the mesh scale:** the mean height change per mesh vertex (barycentric weights) is
+     put back, so the planet keeps its tectonic shape at ~150 km and erosion only organises the relief below it. This
+     keeps the hierarchy of `CLAUDE.md`: the finer level elaborates the coarser and doesn't contradict it. Without it
+     the rivers cut the land to sea level within the run.
+- `Report` renders the three showcase regions (start, eroded, version 6) and roughness statistics by style
+  (TerrainCompare's measures). Output in `TectonicsRuns/Erosion/`.
+
+**Results** (showcase, `run6_1024`):
+
+| Style | Eroded d8 / d128 (km) | Version 6 | Earth (comparable) |
+|---|---|---|---|
+| Young orogen | 0.070 / 0.716 | 0.067 / 0.722 | Himalaya 0.098 / 0.501 |
+| Plateau | 0.270 / 1.025 | 0.141 / 0.771 | Tibet 0.114 / 0.667 |
+| Continental arc | 0.071 / 0.537 | 0.053 / 0.536 | Andes 0.120 / 0.971 |
+| Old orogen | 0.038 / 0.145 | 0.020 / 0.150 | Appalachians 0.028 / 0.295 |
+| Shield | 0.082 / 0.416 | 0.025 / 0.302 | Canadian Shield 0.015 / 0.100 |
+| Platform | 0.081 / 0.427 | 0.027 / 0.318 | Sahara 0.018 / 0.136 |
+| Rift | 0.078 / 0.426 | 0.039 / 0.407 | E. African Rift 0.051 / 0.360 |
+
+- **Better:** coherent branching valley networks with ridges between them, valleys widening downstream and merging,
+  and ragged coasts where valleys meet the sea, all from one process. Mountains match Earth's roughness about as well
+  as version 6.
+- **Worse:** everything is dissected about equally, so shields, platforms and plateaus are three to five times too
+  rough at 8 km. Earth's low-relief regions are flat because they are resistant, dry or depositional, and the
+  prototype has none of that yet: the style factors are too mild, and there's no transport-limited deposition on
+  plains. The mesh-scale restore also regrows relief wherever erosion happens. Faint diagonal streaking remains at
+  19.5 km; at 9.8 km it is much weaker.
+
+**Costs** (single editor process, plain C# with `Parallel.For`, not Burst): N 512: build 3.5 s, erosion 83–104 s. N
+1024: build 13.5 s, erosion 560 s. That's too slow for Proceed as it stands. The priority flood and the drainage
+accumulation are single-threaded, and Burst jobs or a compute shader would be the next step. Memory at N 1024: about
+0.7 GB during the run (neighbour tables); not measured.
+
+**Open:**
+- Style-dependent erodibility and precipitation (dry and resistant regions stay flat).
+- Transport-limited deposition (floodplains, deltas, flat salt pans).
+- Plateau interiors (internally drained, not dissected).
+- Whether to store the layer or recompute it.
+- How the view and the elevation function use it (as Earth's relief raster).
+- Speed.
+
 ## 5. Formation climate
 
 A coarse climate, computed once by Proceed to shape terrain and drainage (step 4). It is not the gameplay climate:

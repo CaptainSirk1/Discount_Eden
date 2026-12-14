@@ -105,6 +105,14 @@ namespace PlanetGen.World.EditorTools
                 },
                 d => (float)fn.ElevationKm(d, octaves),
             };
+            RenderPanels(file, centres, modes, R, sea, px, kmPerPx);
+        }
+
+        /// <summary>Hillshaded panels: one row per centre (degrees), one column per height function (km of a unit
+        /// direction). Used by RenderRegions and the erosion prototype.</summary>
+        public static void RenderPanels(string file, (float lat, float lon)[] centres, System.Func<double3, float>[] modes,
+                                        float R, float sea, int px = 450, float kmPerPx = 6f)
+        {
             int W = px * modes.Length + 4 * (modes.Length - 1), H = px * centres.Length + 4 * (centres.Length - 1);
             var tex = new Texture2D(W, H, TextureFormat.RGBA32, false);
             var pix = new Color32[W * H];
@@ -146,7 +154,21 @@ namespace PlanetGen.World.EditorTools
             Object.DestroyImmediate(tex);
         }
 
-        static double3 Dir(float lat, float lon)
+        /// <summary>A Px × Px patch of a height function at c: its roughness statistics (a CSV row as in stats.csv) and
+        /// its hillshaded tile.</summary>
+        public static string PatchStats(string src, string name, double3 c, double radiusKm, System.Func<double3, float> sample,
+                                        float sea, out Color32[] tile)
+        {
+            var h = Patch(c, radiusKm, sample);
+            tile = Shade(h, sea);
+            float la = math.degrees((float)math.asin(c.y)), lo = math.degrees((float)math.atan2(c.z, c.x));
+            return Stats(src, name, la, lo, h, sea);
+        }
+
+        /// <summary>Contact sheet of tiles (5 per row).</summary>
+        public static void SaveSheet(List<Color32[]> tiles, string path) => Sheet(tiles, path);
+
+        public static double3 Dir(float lat, float lon)
         {
             double la = math.radians(lat), lo = math.radians(lon);
             return new double3(math.cos(la) * math.cos(lo), math.sin(la), math.cos(la) * math.sin(lo));
