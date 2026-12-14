@@ -600,7 +600,7 @@ namespace PlanetGen.Surface
                             FrozenId = Shader.PropertyToID("_Frozen"), ShowIceId = Shader.PropertyToID("_ShowIce"), WaterDeepId = Shader.PropertyToID("_WaterDeep"),
                             SkyReflId = Shader.PropertyToID("_SkyRefl"), SeaIceId = Shader.PropertyToID("_SeaIce"),
                             AbsorbId = Shader.PropertyToID("_Absorb"), DetailFreqId = Shader.PropertyToID("_DetailFreq"),
-                            DetailOctavesId = Shader.PropertyToID("_DetailOctaves"),
+                            SubGridId = Shader.PropertyToID("_SubGrid"), DetailOctavesId = Shader.PropertyToID("_DetailOctaves"),
                             ElevVersionId = Shader.PropertyToID("_ElevVersion"), EvRadiusId = Shader.PropertyToID("_EvRadiusKm"),
                             EvSegAId = Shader.PropertyToID("_EvSegA"), EvSegBId = Shader.PropertyToID("_EvSegB"),
                             EvTriStartId = Shader.PropertyToID("_EvTriStart"), EvTriSegId = Shader.PropertyToID("_EvTriSeg"),
@@ -1074,6 +1074,7 @@ namespace PlanetGen.Surface
             }
             mat.SetTexture(ReliefTexId, _reliefTex != null ? _reliefTex : Texture2D.blackTexture);
             mat.SetFloat(MeasuredId, _reliefTex != null ? 1f : 0f);
+            mat.SetFloat(SubGridId, _reliefTex != null && mr.Generated ? 1f : 0f);
         }
 
         [System.NonSerialized] Texture2D _reliefTex;
@@ -1083,13 +1084,19 @@ namespace PlanetGen.Surface
         /// u = longitude / 2π + ½, bilinear, wrapping in longitude.</summary>
         static Texture2D ReliefTexture(MeasuredRelief r)
         {
-            var px = new ushort[r.rows * r.cols];
+            // R: height, km; G: version 7's sub-grid noise amplitude, km (MeasuredRelief.DetailAmplitudeKm)
+            var amp = r.DetailAmplitudeKm();
+            var px = new ushort[r.rows * r.cols * 2];
             for (int y = 0; y < r.rows; y++)
             {
                 int src = (r.rows - 1 - y) * r.cols, dst = y * r.cols;
-                for (int x = 0; x < r.cols; x++) px[dst + x] = Mathf.FloatToHalf(0.001f * r.metres[src + x]);
+                for (int x = 0; x < r.cols; x++)
+                {
+                    px[2 * (dst + x)] = Mathf.FloatToHalf(0.001f * r.metres[src + x]);
+                    px[2 * (dst + x) + 1] = Mathf.FloatToHalf(amp[src + x]);
+                }
             }
-            var t = new Texture2D(r.cols, r.rows, TextureFormat.RHalf, false, true)
+            var t = new Texture2D(r.cols, r.rows, TextureFormat.RGHalf, false, true)
             {
                 name = "Measured relief", hideFlags = HideFlags.DontSave,
                 filterMode = FilterMode.Bilinear, wrapModeU = TextureWrapMode.Repeat, wrapModeV = TextureWrapMode.Clamp,

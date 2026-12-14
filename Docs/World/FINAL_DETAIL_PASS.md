@@ -904,13 +904,125 @@ approved a prototype that simulates that once, on a fine grid. It is the "fine h
 accumulation are single-threaded, and Burst jobs or a compute shader would be the next step. Memory at N 1024: about
 0.7 GB during the run (neighbour tables); not measured.
 
+#### 4.6.1 Flat regions and the coast (Experimental, 2026-12-13)
+
+Added to the prototype, all at N 512 (19.5 km), K 0.6, D 0.6, 120 iterations of 0.2 Myr:
+- **Erodibility and diffusivity by terrain style.** Young belts and arcs cut fastest (K × 1); shields (× 0.15) and
+  platforms (× 0.12) resist. Old orogens, shields and platforms diffuse more (rounded, low relief).
+- **Water, not area, cuts valleys.** Discharge is area × formation precipitation / 700 mm/yr (clamped 0.02–3), so dry
+  regions barely incise.
+- **Transport-limited deposition** (Yuan et al. 2019, G = 1): eroded material travels down the routing and settles
+  where discharge is large and flow slow; a cell never aggrades above where it was before the step (or a closed basin
+  above its spill level), and at the coast the load passes to the sea.
+- **Restoring uplift by style.** The mesh-scale restore (uplift balancing erosion) applies fully in young belts, arcs
+  and plateaus, partly in rifts (0.6), strike-slip (0.7) and old orogens (0.4), and not at all on shields and platforms,
+  which simply wear down. Interpolated between vertices.
+- **Restoring capped.** Uplift never lifts a cell above its start + 0.3 × the local relief amplitude.
+
+**The coastal rim.** Earlier runs grew a narrow, sharp ridge along coasts, with a steep drop to the sea and drainage
+blocked behind it. Isolating it:
+- Deposition off: rim stays. Drowned cells excluded from the restore: rim stays.
+- Restore off: no rim, but mountains and plateaus are planed nearly to sea level in 24 Myr.
+- The worst case (showcase, 13.6°N 118.9°W) is a real coastal belt in the tectonic data, young orogen and continental
+  arc about 0.4 km high, not a lowland. Its flanks eroded steeply toward the sea, and the restore put the lost height
+  back on the crest, which rose from 0.38 to 0.81 km.
+- The cap fixed it: the belt is now a low dissected range (run13).
+
+| Style | run6_1024 (no style factors) | run13 (all of the above) | Earth (d8 km) |
+|---|---|---|---|
+| Young orogen | 0.070 | 0.057 | Himalaya 0.098 |
+| Plateau | 0.270 | 0.109 | Tibet 0.114 |
+| Continental arc | 0.071 | 0.043 | Andes 0.120 |
+| Old orogen | 0.038 | 0.016 | Appalachians 0.028 |
+| Shield | 0.082 | 0.025 | Canadian Shield 0.015 |
+| Platform | 0.081 | 0.025 | Sahara 0.018 |
+| Rift | 0.078 | 0.031 | E. African Rift 0.051 |
+
+run6_1024 is at 9.8 km cells; run13 at 19.5 km, so the two columns are not strictly comparable. Low-relief styles are
+now within 1.4–1.7× of Earth (from 4–5×); the plateau matches; young belts and arcs are now too smooth (0.5–0.6× of
+Earth), so their erodibility or their restore needs to go up. Results in `TectonicsRuns/Erosion/run7`–`run13`.
+
+**Erosion previews (2026-12-13).** `ErosionPrototype.BuildPreviews` eroded the seven version 6 test worlds at N 1024
+(9.8 km) and saved each as "… (erosion preview)" with the eroded grid as its height raster, the Earth baseline's
+measured-planet path (`MeasuredRelief`, `relief.bin`, 2160 rows), so the view, climate and hydrology run on the eroded
+heights. Erosion 280–600 s per world, detail pass 11–24 s. The user's verdict: it reads much cleaner as a whole than
+the noise-based version 6, despite having no detail below the grid. This is the direction (§4.6.2).
+
 **Open:**
-- Style-dependent erodibility and precipitation (dry and resistant regions stay flat).
-- Transport-limited deposition (floodplains, deltas, flat salt pans).
+- Young belts and arcs too smooth after the cap; old orogens and rifts too.
+- A 9.8 km (N 1024) run with these settings.
 - Plateau interiors (internally drained, not dissected).
 - Whether to store the layer or recompute it.
 - How the view and the elevation function use it (as Earth's relief raster).
 - Speed.
+
+#### 4.6.2 The erosion layer in the detail pass (approved 2026-12-13; version 7 built, Experimental)
+
+Making the grid erosion part of "Proceed with this Planet" instead of the version 6 valleys and gullies. It changes the
+detail pass's architecture and adds a file to saved worlds, so it needs approval (CLAUDE.md, Decision Authority).
+
+**Order of the pass:**
+1. Terrain descriptors, plates and features, as now.
+2. The smooth version 6 base (Clough–Tocher over the smoothed vertex heights), without valleys or gullies.
+3. A first formation climate on that base (already run once before erosion, for the sediment rule of §4.3).
+4. Grid erosion (this section's model) on a cube-sphere grid, driven by that climate's precipitation and the stored
+   terrain styles.
+5. Margins and shelves, the formation climate and hydrology on the eroded heights, as the measured-planet path does for
+   Earth (vertex means of the layer, routing along its floors).
+
+**Stored data:** the eroded heights as a new world file beside detail.bin, as int16 metres on the cube-sphere grid
+(N 1024: 6 × 1024² × 2 bytes = 12.6 MB, against 18.7 MB for the equirectangular 2160-row raster Earth uses, and no
+crowding at the poles). It is derived data, but it costs minutes to recompute, so it is stored, not rebuilt on load
+(CLAUDE.md: loading must not repeat expensive generation). Earth's `relief.bin` stays as it is, or moves to the same
+grid later. Versioned as elevation function version 7; version 6 and older worlds load unchanged.
+
+**Detail below the grid:** the version 6 terrain-style noise, added on top of the layer only at wavelengths below about
+20 km and faded out from orbit, so close-ups get texture without changing what is seen from space. Per-style mountain
+character then comes from the erosion parameters at large scales and from this noise at small ones.
+
+**Speed:** now 280–600 s per world at N 1024 in managed C#, with the priority flood and the drainage accumulation
+single-threaded. Moving the loops to Burst jobs should give several times that (not measured); the target is under
+about two minutes per planet, which fits the provisional "several minutes of initial generation" budget. Compute
+shaders are the further option if needed.
+
+**What it replaces:** the version 6 drainage valleys and gullies (kept in code for version 6 worlds) and the mesh-scale
+margin erosion's role in shaping land relief (its sediment and shelf accounting stay until the grid model covers them).
+
+**As built (2026-12-13), elevation function version 7** (`Surface/Detail/GridErosion.cs`, `FinalDetailPass.AddGridErosion`):
+- Proceed runs the version 6 pass (margins, formation climate, hydrology), then the grid erosion on the version 6
+  base driven by that climate and sea level, then the formation climate and hydrology again on the eroded heights.
+  New planets default to version 7; older worlds load unchanged.
+- Model and settings are the prototype's (§4.6.1): N 1024, 120 × 0.2 Myr, K 0.6, D 0.6, style factors, rain-weighted
+  discharge, deposition G 1, restoring by style with the 0.3 × relief cap. The initial roughness is seeded from the
+  geology's seed.
+- **Deviation from the approved storage:** the eroded heights are stored as the Earth baseline's equirectangular raster
+  (`relief.bin`, 2160 rows, int16 m, 18.7 MB) through `MeasuredRelief`, not as a cube-sphere file (12.6 MB). That
+  reused the view, saving, loading and hydrology paths with no new format code. Moving to a cube-sphere file is open.
+  A version 7 world is therefore a "measured planet" to the rest of the code: its elevation function samples the
+  raster, and rerunning its detail pass keeps the layer (no second erosion).
+- **Sub-grid noise (built 2026-12-13, `ElevationV7`):** additive fbm from ~23 km down (lattice at the detail frequency
+  × 2⁶, as many octaves as the caller's detail octaves, faded per pixel in the view), added to the raster on CPU and GPU.
+  Its amplitude is 0.025 km + 1.2 × the raster's local standard deviation over ±3 cells, computed once per raster
+  (`MeasuredRelief.DetailAmplitudeKm`) and carried to the view in the relief texture's second channel. Flats, lake
+  floors and salt pans get faint texture and ragged shores; rough terrain gets more. Only rasters tagged as the eroded
+  grid (`MeasuredRelief.Generated`) get it: Earth's measured relief stays untouched. Version 7 worlds pick it up on
+  load (nothing stored). Not yet: per-style character (ridged crests in young belts, rounded hills on shields), and
+  the agreement test for version 7.
+- **Speed** (one serial Burst job for the priority flood and one for the routing; receivers, diffusion and restoring in
+  parallel jobs; the flood seeded from coastal sea cells only): erosion 26–107 s per world at N 1024, against 280–630 s
+  for the prototype; grid build 12.5 s (managed, parallel); whole detail pass 101–189 s on the seven test worlds. Two
+  runs on the same inputs give identical rasters. The routing was dominated by `math.pow` until the defaults (flow
+  exponent 2, m 0.5) got fast paths.
+- **Test worlds:** the seven version 6 worlds rebuilt as "… (terrain v7)" (`ErosionPrototype.RebuildWorlds`); the version 6
+  worlds stay as the sources for rebuilding after changes to the erosion.
+- **Tuning note:** at N 1024 the 8 km roughness of young belts stays about 0.06 km (Himalaya 0.098) even with 2.5× the
+  erodibility and crest room (`TectonicsRuns/Erosion/tune1024`): the 9.8 km grid can't hold relief at that scale, which
+  is the sub-grid noise's job.
+
+**Open within the proposal:**
+- Grid resolution: N 1024 (9.8 km) as the default, or N 2048 (4.9 km, 50 MB, ~4× the time) for close-up quality.
+- Whether the hydrology's mesh-scale rivers should then come from the grid's drainage (more consistent) or stay as now.
+- Fixed seed per world for the erosion's initial roughness (reproducibility).
 
 ## 5. Formation climate
 

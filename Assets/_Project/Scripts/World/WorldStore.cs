@@ -229,6 +229,14 @@ namespace PlanetGen.World
             if (version >= 4 && !measured) AddMargins(d, geology, inp, env.Terrain);   // erosion and margins, before the climate
             AddFormationClimate(d, geology, inp, version);
             if (version >= 4) AddHydrology(d, geology, env.Terrain);   // drainage and lakes, from the formation climate
+            if (version >= 7 && !measured)
+            {
+                // version 7 (§4.6.2): erode the version 6 base on a fine grid, driven by that climate; the result becomes
+                // the world's height raster, and the climate and hydrology are rerun on it (the measured-planet path)
+                AddGridErosion(d, geology, env.Terrain);
+                AddFormationClimate(d, geology, inp, version);
+                AddHydrology(d, geology, env.Terrain);
+            }
             return d;
         }
 
@@ -254,6 +262,19 @@ namespace PlanetGen.World
                       $"{st.erodedKm3:0.###e0} km³ of crust, deposited {st.depositedKm3:0.###e0}, subducted {st.subductedKm3:0.###e0}, " +
                       $"unplaced {st.lostKm3:0.###e0} km³ of sediment; in closed basins {st.basinKm3:0.###e0} km³ ({st.basinsFed} fed, {st.basinsFilled} filled), kept by aridity {st.retainedKm3:0.###e0} km³ of crust; stretched {st.stretchedKm3:0.###e0} km³; {st.mouths} river mouths; " +
                       $"{st.evaluations} evaluations, {st.ms} ms.");
+        }
+
+        /// <summary>Grid erosion (FINAL_DETAIL_PASS.md §4.6.2, version 7): registers the eroded height raster with the
+        /// geology, which saves it as relief.bin beside detail.bin.</summary>
+        public static void AddGridErosion(TerrainDescriptors d, GeologicalSnapshot geology, TerrainSettings terrain)
+        {
+            var ei = ElevationInputs.Build(geology, d, terrain.version);
+            var fn = new ElevationFunction(new GeologySampler(geology), terrain, ei);
+            float sea = d.header.hasHydrology ? d.header.hydroSeaLevelKm : d.header.climateSeaLevelKm;
+            var r = GridErosion.Run(fn, ei, d, sea, (uint)geology.header.seed);
+            MeasuredRelief.Register(geology, r.relief);
+            Debug.Log($"[World] Grid erosion: {r.N}² × 6 cells; build {r.buildSeconds:0.0} s, erosion {r.erodeSeconds:0.0} s, " +
+                      $"raster {r.rasterSeconds:0.0} s.");
         }
 
         /// <summary>Hydrology (FINAL_DETAIL_PASS.md §6.3 phase A): drainage graph, depressions and formation lakes.</summary>

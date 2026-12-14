@@ -7,6 +7,7 @@ using PlanetGen.Surface.Detail;
 using PlanetGen.Tectonics;
 using PlanetGen.Tectonics.MeshSim;
 using Unity.Mathematics;
+using UnityEditor;
 using UnityEngine;
 
 namespace PlanetGen.World.EditorTools
@@ -34,7 +35,13 @@ namespace PlanetGen.World.EditorTools
             public float NoiseKm = 0.02f;        // initial roughness that seeds the channels
             public uint Seed = 1u;
             public bool Restore = true;          // uplift balancing erosion at the mesh's scale
+            public float CapRelief = 0.3f;       // < 0: no cap
+            public float BeltK = 1f;             // extra erodibility of active belts (young orogens, arcs, strike-slip)
+            public float BeltCap = 1f;           // and of their restoring cap (× CapRelief): room for higher crests
+            public bool StyleUplift = true;      // scale that uplift by the terrain style (none on cratons)
             public float FlowExponent = 2f;      // multiple flow directions: share ∝ slope^this (0: steepest descent only)
+            public float RainRefMmYr = 700f;     // precipitation at which the discharge equals the drainage area
+            public float G = 1f;                 // deposition (Yuan et al. 2019): rate G·Qs/Q; 0 = detachment-limited only
         }
 
         public sealed class Grid
@@ -42,6 +49,9 @@ namespace PlanetGen.World.EditorTools
             public int N, Count;
             public float R;
             public float[] h, h0, area, K, D;
+            public float[] cap;       // km: the most restoring may lift a cell to (start + CapRelief × local relief amplitude)
+            public float[] U;         // share of the mesh-scale restoring (tectonic uplift) a cell gets: 1 in active belts, 0 on cratons
+            public float[] rain;      // runoff weight: formation precipitation / RainRefMmYr (water, not area, cuts valleys)
             public int[] nb;          // 8 per cell
             public int[] cellTri;     // the mesh triangle of each cell (the base's own, at its warped position)
             public float3[] cellW;    // and the cell's barycentric weights in it
@@ -105,16 +115,28 @@ namespace PlanetGen.World.EditorTools
 
         static float StyleK(TerrainStyle s) => s switch
         {
+            // erodibility: young, fractured and uplifting rock cuts fast; old crystalline shields and flat-lying platform
+            // strata resist (with their low slopes, why Earth's cratons stay flat)
             TerrainStyle.YoungOrogen => 1f, TerrainStyle.ContinentalArc => 1f, TerrainStyle.IslandArc => 1f,
-            TerrainStyle.StrikeSlip => 0.9f, TerrainStyle.Rift => 0.9f, TerrainStyle.OldOrogen => 0.8f,
-            TerrainStyle.Plateau => 0.6f, TerrainStyle.Shield => 0.5f, TerrainStyle.Platform => 0.4f, _ => 0.7f,
+            TerrainStyle.StrikeSlip => 0.8f, TerrainStyle.Rift => 0.7f, TerrainStyle.OldOrogen => 0.5f,
+            TerrainStyle.Plateau => 0.3f, TerrainStyle.Shield => 0.15f, TerrainStyle.Platform => 0.12f, _ => 0.4f,
+        };
+
+        static float StyleU(TerrainStyle s) => s switch
+        {
+            // how much of its erosion a style's crust makes up by uplift: active belts and plateaus keep their height,
+            // stable cratons (shields, platforms) are not uplifted and simply wear down; restoring them made every
+            // lowland coast, where erosion concentrates, rise into a rim
+            TerrainStyle.YoungOrogen => 1f, TerrainStyle.ContinentalArc => 1f, TerrainStyle.IslandArc => 1f,
+            TerrainStyle.Plateau => 1f, TerrainStyle.StrikeSlip => 0.7f, TerrainStyle.Rift => 0.6f,
+            TerrainStyle.OldOrogen => 0.4f, TerrainStyle.Shield => 0f, TerrainStyle.Platform => 0f, _ => 0.2f,
         };
 
         static float StyleD(TerrainStyle s) => s switch
         {
             TerrainStyle.YoungOrogen => 0.5f, TerrainStyle.ContinentalArc => 0.6f, TerrainStyle.IslandArc => 0.6f,
-            TerrainStyle.StrikeSlip => 0.8f, TerrainStyle.Rift => 0.8f, TerrainStyle.OldOrogen => 2f,
-            TerrainStyle.Plateau => 0.8f, TerrainStyle.Shield => 1.5f, TerrainStyle.Platform => 1f, _ => 1f,
+            TerrainStyle.StrikeSlip => 0.8f, TerrainStyle.Rift => 0.8f, TerrainStyle.OldOrogen => 2.5f,
+            TerrainStyle.Plateau => 1.2f, TerrainStyle.Shield => 2.5f, TerrainStyle.Platform => 3f, _ => 1.5f,
         };
 
         /// <summary>Builds the grid from the shown final planet (main thread: reads the planet), then erodes it on a
@@ -145,7 +167,7 @@ namespace PlanetGen.World.EditorTools
             {
                 N = N, Count = n, R = R, sea = sea, h = new float[n], h0 = new float[n], area = new float[n], K = new float[n],
                 D = new float[n], nb = new int[n * 8], nbDist = new float[n * 8], dir = new float3[n],
-                cellTri = new int[n], cellW = new float3[n], tri = I.tri, vertexCount = I.baseKm.Length,
+                cellTri = new int[n], cellW = new float3[n], tri = I.tri, vertexCount = I.baseKm.Length, rain = new float[n], U = new float[n], cap = new float[n],
             };
             double total = 0;
             Parallel.For(0, 6 * N, row =>
@@ -161,9 +183,21 @@ namespace PlanetGen.World.EditorTools
                     int k = w.x >= w.y && w.x >= w.z ? 0 : w.y >= w.z ? 1 : 2;
                     int v = I.tri[tw * 3 + k];
                     g.cellTri[c] = tw; g.cellW[c] = w;
+                    if (fd.climatePrecipitationMmYr != null)
+                    {
+                        float P = w.x * fd.climatePrecipitationMmYr[I.tri[tw * 3]] + w.y * fd.climatePrecipitationMmYr[I.tri[tw * 3 + 1]]
+                                  + w.z * fd.climatePrecipitationMmYr[I.tri[tw * 3 + 2]];
+                        g.rain[c] = math.clamp(P / st.RainRefMmYr, 0.02f, 3f);
+                    }
+                    else g.rain[c] = 1f;
                     var style = (TerrainStyle)fd.terrainStyle[v];
-                    g.K[c] = st.K * StyleK(style);
+                    bool belt = style == TerrainStyle.YoungOrogen || style == TerrainStyle.ContinentalArc
+                                || style == TerrainStyle.IslandArc || style == TerrainStyle.StrikeSlip;
+                    g.K[c] = st.K * StyleK(style) * (belt ? st.BeltK : 1f);
                     g.D[c] = st.D * StyleD(style);
+                    // uplift share interpolated between the vertices (smooth across style boundaries)
+                    g.U[c] = w.x * StyleU((TerrainStyle)fd.terrainStyle[I.tri[tw * 3]]) + w.y * StyleU((TerrainStyle)fd.terrainStyle[I.tri[tw * 3 + 1]])
+                             + w.z * StyleU((TerrainStyle)fd.terrainStyle[I.tri[tw * 3 + 2]]);
                     // seed roughness: hashed white noise, more where the relief is higher
                     uint x = (uint)c * 0x9E3779B1u ^ st.Seed * 0x85EBCA77u;
                     x ^= x >> 15; x *= 0x2C1B3C6Du; x ^= x >> 12; x *= 0x297A2D39u; x ^= x >> 15;
@@ -171,6 +205,7 @@ namespace PlanetGen.World.EditorTools
                     float rel = w.x * fd.reliefAmplitudeKm[I.tri[tw * 3]] + w.y * fd.reliefAmplitudeKm[I.tri[tw * 3 + 1]]
                                 + w.z * fd.reliefAmplitudeKm[I.tri[tw * 3 + 2]];
                     g.h[c] = g.h0[c] = b > sea ? b + st.NoiseKm * (1f + rel) * r : b;
+                    g.cap[c] = g.h0[c] + st.CapRelief * (belt ? st.BeltCap : 1f) * rel;
                 }
             });
             // neighbours and cell areas
@@ -252,6 +287,7 @@ namespace PlanetGen.World.EditorTools
             var heap = new Heap(n / 4);
             var vNum = new float[g.vertexCount]; var vDen = new float[g.vertexCount];
             var wk = new float[8];
+            var hPrev = new float[n]; var Qs = new float[n];
             const float Eps = 1e-5f;   // km per step on filled flats
             for (int it = 0; it < st.Iterations; it++)
             {
@@ -289,7 +325,7 @@ namespace PlanetGen.World.EditorTools
                 });
                 // 2. drainage area, upstream first, split among all lower neighbours by slope^FlowExponent (multiple
                 // flow directions: single steepest-descent routing locks channels onto the grid's 8 directions)
-                for (int c = 0; c < n; c++) A[c] = g.area[c];
+                for (int c = 0; c < n; c++) A[c] = g.area[c] * g.rain[c];   // discharge, in km² of reference runoff
                 for (int q = no - 1; q >= 0; q--)
                 {
                     int c = order[q];
@@ -305,6 +341,7 @@ namespace PlanetGen.World.EditorTools
                     for (int k = 0; k < 8; k++) if (wk[k] > 0f) A[g.nb[c * 8 + k]] += A[c] * wk[k] / wsum;
                 }
                 // 3. stream power, implicit, downstream first; closed basins fill toward their spill level
+                System.Array.Copy(g.h, hPrev, n);
                 for (int q = 0; q < no; q++)
                 {
                     int c = order[q];
@@ -315,6 +352,32 @@ namespace PlanetGen.World.EditorTools
                     if (g.h[c] <= hr) continue;
                     float F = g.K[c] * st.DtMyr * math.pow(A[c], st.M) / g.nbDist[c * 8 + rec[c]];
                     g.h[c] = math.max((g.h[c] + F * hr) / (1f + F), g.sea);
+                }
+                // 3b. deposition (transport-limited, Yuan et al. 2019): the eroded material travels down the routing and a
+                // share G·Qs/Q of it settles per unit time where the discharge is large and the flow slow: plains,
+                // floodplains and basin floors aggrade instead of being dissected; it never raises a cell above its
+                // filled level (no new pits or dams)
+                if (st.G > 0f)
+                {
+                    System.Array.Clear(Qs, 0, n);
+                    for (int q = no - 1; q >= 0; q--)
+                    {
+                        int c = order[q];
+                        if (rec[c] < 0) continue;
+                        float eroded = math.max(hPrev[c] - g.h[c], 0f) * g.area[c];      // km³ this step
+                        int r = g.nb[c * 8 + rec[c]];
+                        float dep = 0f;
+                        if (g.h[r] > g.sea)   // at the coast the load goes on to the sea (deltas are not modelled)
+                        {
+                            dep = math.min(st.G * Qs[c] / math.max(A[c], 1e-3f), Qs[c] / g.area[c]);   // km
+                            // a cell aggrades back to at most where it was before this step (no levees or dams); a
+                            // closed basin up to its spill level
+                            float cap = closed[c] ? hf[c] : hPrev[c];
+                            dep = math.min(dep, math.max(cap - g.h[c], 0f));
+                        }
+                        g.h[c] += dep;
+                        Qs[r] += math.max(Qs[c] + eroded - dep * g.area[c], 0f);
+                    }
                 }
                 // 4. hillslope diffusion (explicit, substeps for stability), land only
                 float dxMin = g.R * math.PI / 2 / g.N * 0.7f;
@@ -345,19 +408,24 @@ namespace PlanetGen.World.EditorTools
                     System.Array.Clear(vNum, 0, vNum.Length); System.Array.Clear(vDen, 0, vDen.Length);
                     for (int c = 0; c < n; c++)
                     {
-                        if (g.h0[c] <= g.sea) continue;
+                        // land only, and not cells eroded down to the sea: counting those made the step push their
+                        // lost height onto the land beside them (a rim along every coast)
+                        if (g.h0[c] <= g.sea || g.h[c] <= g.sea) continue;
                         int t = g.cellTri[c]; float3 w = g.cellW[c]; float dh = g.h0[c] - g.h[c];
                         int a = g.tri[t * 3], b = g.tri[t * 3 + 1], e = g.tri[t * 3 + 2];
                         vNum[a] += w.x * dh; vDen[a] += w.x; vNum[b] += w.y * dh; vDen[b] += w.y; vNum[e] += w.z * dh; vDen[e] += w.z;
                     }
                     Parallel.For(0, n, c =>
                     {
-                        if (g.h0[c] <= g.sea) return;
+                        if (g.h0[c] <= g.sea || g.h[c] <= g.sea) return;
                         int t = g.cellTri[c]; float3 w = g.cellW[c];
                         int a = g.tri[t * 3], b = g.tri[t * 3 + 1], e = g.tri[t * 3 + 2];
                         float corr = w.x * (vDen[a] > 0 ? vNum[a] / vDen[a] : 0f) + w.y * (vDen[b] > 0 ? vNum[b] / vDen[b] : 0f)
                                      + w.z * (vDen[e] > 0 ? vNum[e] / vDen[e] : 0f);
-                        g.h[c] += corr;
+                        float hn = g.h[c] + (st.StyleUplift ? g.U[c] * corr : corr);
+                        // uplift restores the belt's mean height, but does not build crests far above the tectonic surface:
+                        // without a cap a narrow coastal belt grew a sharp crest twice its height while its flanks were cut
+                        g.h[c] = st.CapRelief >= 0f && corr > 0f ? math.max(g.h[c], math.min(hn, g.cap[c])) : hn;
                     });
                 }
                 if (it % 10 == 0 || it == st.Iterations - 1)
@@ -402,6 +470,149 @@ namespace PlanetGen.World.EditorTools
             File.WriteAllText(Path.Combine(folder, "stats.csv"), sb.ToString());
             File.WriteAllText(Path.Combine(folder, "log.txt"), g.log);
             return g.log + sb;
+        }
+
+        /// <summary>Saves the shown planet with the eroded grid as its height raster (a "measured planet", as the
+        /// Earth baseline: EARTH_BASELINE.md), so the view, climate and hydrology run on the eroded heights. A preview
+        /// of what a stored erosion layer would give; the raster has no detail finer than its cells. Main thread.</summary>
+        public static string SaveAsWorld(Grid g, string name, int rows = 2160)
+        {
+            var planet = Object.FindAnyObjectByType<PlanetTectonicsMesh>();
+            var env = planet.GetComponent<PlanetEnvironment>();
+            int cols = 2 * rows; var metres = new short[rows * cols];
+            double cell = math.PI / rows;
+            Parallel.For(0, rows, y =>
+            {
+                double lat = math.PI * 0.5 - (y + 0.5) * cell;
+                for (int x = 0; x < cols; x++)
+                {
+                    double lon = (x + 0.5) * cell - math.PI;
+                    var d = new double3(math.cos(lat) * math.cos(lon), math.sin(lat), math.cos(lat) * math.sin(lon));
+                    metres[y * cols + x] = (short)math.clamp(math.round(Sample(g, d) * 1000.0), short.MinValue, short.MaxValue);
+                }
+            });
+            var geology = planet.FinalSnapshot;
+            MeasuredRelief.Register(geology, new MeasuredRelief(rows, cols, metres, $"erosion prototype, {g.N}² × 6 cells"));
+            var world = new WorldData { geology = geology, environmentJson = env.ExportSettingsJson(), terrainJson = env.ExportTerrainJson() };
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            FinalDetailPass.Run(world, env);
+            string folder = WorldStore.Create(name, world);
+            return $"{name}: saved, detail pass {sw.Elapsed.TotalSeconds:0.0} s";
+        }
+
+        /// <summary>Rebuilds saved worlds with the current detail pass at the given terrain version (the geology and
+        /// environment unchanged) and saves each as a new world named by replacing oldTag with newTag. One world per
+        /// editor tick; the editor is blocked during each world's pass. Progress in logPath; restores the shown world.</summary>
+        public static void RebuildWorlds(string[] worldNames, int version, string oldTag, string newTag, string logPath)
+        {
+            var planet = Object.FindAnyObjectByType<PlanetTectonicsMesh>();
+            string previous = planet.IsFinalized ? planet.finalSource : null;
+            File.WriteAllText(logPath, "running\n");
+            int next = -1, frames = 0;
+            void Tick()
+            {
+                try
+                {
+                    if (frames == 0)
+                    {
+                        if (++next >= worldNames.Length)
+                        {
+                            EditorApplication.update -= Tick;
+                            if (previous != null) PlanetFinalizer.Load(planet, previous);
+                            File.AppendAllText(logPath, "done\n");
+                            return;
+                        }
+                        PlanetFinalizer.Load(planet, Path.Combine(WorldStore.Root, worldNames[next]));
+                    }
+                    if (++frames < 3) return;   // the environment settles after a load
+                    frames = 0;
+                    var env = planet.GetComponent<PlanetEnvironment>();
+                    var t = env.Terrain; t.version = version; env.LockTerrain(t);
+                    var sw = System.Diagnostics.Stopwatch.StartNew();
+                    var world = new WorldData { geology = planet.FinalSnapshot, environmentJson = env.ExportSettingsJson(), terrainJson = env.ExportTerrainJson() };
+                    FinalDetailPass.Run(world, env);
+                    string name = worldNames[next].Replace(oldTag, newTag);
+                    WorldStore.Create(name, world);
+                    File.AppendAllText(logPath, $"{name}: detail pass {sw.Elapsed.TotalSeconds:0.0} s\n");
+                }
+                catch (System.Exception e)
+                {
+                    frames = 0;
+                    File.AppendAllText(logPath, $"{(next < worldNames.Length ? worldNames[next] : "?")}: FAILED {e.Message}\n");
+                    Debug.LogException(e);
+                }
+            }
+            EditorApplication.update += Tick;
+        }
+
+        /// <summary>Runs several settings one after another on the shown planet and writes each one's Report to
+        /// outRoot/&lt;label&gt;; progress and summaries in outRoot/variants.txt. For tuning.</summary>
+        public static void RunVariants((string label, Settings st)[] variants, string outRoot, (float lat, float lon)[] centres)
+        {
+            Directory.CreateDirectory(outRoot);
+            string log = Path.Combine(outRoot, "variants.txt");
+            File.WriteAllText(log, "running\n");
+            int next = -1; Task<Grid> task = null;
+            void Tick()
+            {
+                try
+                {
+                    if (task == null)
+                    {
+                        if (++next >= variants.Length) { EditorApplication.update -= Tick; File.AppendAllText(log, "done\n"); return; }
+                        task = Start(variants[next].st);
+                        return;
+                    }
+                    if (!task.IsCompleted) return;
+                    var t = task; task = null;
+                    if (t.IsFaulted) { File.AppendAllText(log, $"{variants[next].label}: FAILED {t.Exception?.InnerException?.Message}\n"); return; }
+                    string r = Report(t.Result, Path.Combine(outRoot, variants[next].label), centres);
+                    File.AppendAllText(log, $"== {variants[next].label}\n{r}\n");
+                }
+                catch (System.Exception e) { File.AppendAllText(log, $"FAILED {e.Message}\n"); Debug.LogException(e); task = null; }
+            }
+            EditorApplication.update += Tick;
+        }
+
+        /// <summary>For each saved world: load it, erode it, save the result as "&lt;name&gt; (erosion preview)". One world at a
+        /// time (the erosion runs on a worker thread; the editor stays usable except during loading and the detail pass).
+        /// Progress in logPath. Restores the shown world at the end.</summary>
+        public static void BuildPreviews(string[] worldNames, Settings st, string logPath, string suffix = " (erosion preview)")
+        {
+            var planet = Object.FindAnyObjectByType<PlanetTectonicsMesh>();
+            string previous = planet.IsFinalized ? planet.finalSource : null;
+            File.WriteAllText(logPath, "running\n");
+            int next = -1, frames = 0; Task<Grid> task = null;
+            void Tick()
+            {
+                try
+                {
+                    if (task == null)
+                    {
+                        if (frames == 0)
+                        {
+                            if (++next >= worldNames.Length)
+                            {
+                                EditorApplication.update -= Tick;
+                                if (previous != null) PlanetFinalizer.Load(planet, previous);
+                                File.AppendAllText(logPath, "done\n");
+                                return;
+                            }
+                            PlanetFinalizer.Load(planet, Path.Combine(WorldStore.Root, worldNames[next]));
+                        }
+                        if (++frames < 3) return;   // the environment settles its sea level after a load
+                        task = Start(st);
+                        return;
+                    }
+                    if (!task.IsCompleted) return;
+                    var t = task; task = null; frames = 0;
+                    if (t.IsFaulted) { File.AppendAllText(logPath, $"{worldNames[next]}: FAILED {t.Exception?.InnerException?.Message}\n"); return; }
+                    string nm = worldNames[next].Replace(" (terrain v6)", "") + suffix;
+                    File.AppendAllText(logPath, $"{t.Result.log.Split('\n')[0]}; {t.Result.log.TrimEnd().Split('\n')[^1]}; {SaveAsWorld(t.Result, nm)}\n");
+                }
+                catch (System.Exception e) { File.AppendAllText(logPath, $"{(next >= 0 && next < worldNames.Length ? worldNames[next] : "?")}: FAILED {e.Message}\n"); Debug.LogException(e); task = null; frames = 0; }
+            }
+            EditorApplication.update += Tick;
         }
     }
 }

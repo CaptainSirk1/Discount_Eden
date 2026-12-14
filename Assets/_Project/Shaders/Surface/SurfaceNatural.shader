@@ -89,6 +89,7 @@ Shader "PlanetGen/SurfaceNatural"
             // a measured planet (Docs/World/EARTH_BASELINE.md): the relief raster, km (u = lon/2π + ½, v = lat/π + ½)
             Texture2D _ReliefTex; SamplerState sampler_ReliefTex;
             float _Measured;
+            float _SubGrid;   // version 7: the raster is the eroded grid (gets sub-grid noise), not a measurement
             // ocean mist
             float _Mist, _SteamSea, _MistLevel, _MistFreq, _MistPhase;
 
@@ -431,7 +432,15 @@ Shader "PlanetGen/SurfaceNatural"
                     // measured planet: the raster is the elevation; the smooth base (vertex means) stays for the
                     // broad shading, the rest becomes "detail" (bump, ridges)
                     float2 uv = float2(atan2(pd.z, pd.x) / (2.0 * UNITY_PI) + 0.5, asin(clamp(pd.y, -1.0, 1.0)) / UNITY_PI + 0.5);
-                    hKm = _ReliefTex.SampleLevel(sampler_ReliefTex, uv, 0).r;
+                    float2 rel = _ReliefTex.SampleLevel(sampler_ReliefTex, uv, 0).rg;
+                    hKm = rel.x;
+                    // version 7 (the eroded grid): sub-grid noise from ~20 km down, its amplitude from the raster's local
+                    // relief (G channel); twin ElevationV7.SubGridKm
+                    [branch] if (_ElevVersion >= 7.0 && _SubGrid > 0.5)
+                    {
+                        float fq = _DetailFreq * 64.0;   // 2^ElevationV7.OctaveSkip
+                        hKm += rel.y * SD_FbmAdditive(pd * fq, oct, 411u, fwd * fq);
+                    }
                     detailKm = hKm - baseKm;
                     relief = detailKm / max(_DetailRelief, 1e-3);
                 }

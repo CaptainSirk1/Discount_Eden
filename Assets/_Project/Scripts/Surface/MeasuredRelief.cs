@@ -34,6 +34,11 @@ namespace PlanetGen.Surface
 
         public double CellRad => math.PI / rows;
 
+        /// <summary>Source tag of version 7's eroded grid (<see cref="Detail.GridErosion"/>); such a raster gets the
+        /// sub-grid noise, a measured one (Earth) does not.</summary>
+        public const string GeneratedPrefix = "grid erosion";
+        public bool Generated => source.StartsWith(GeneratedPrefix, StringComparison.Ordinal);
+
         public MeasuredRelief(int rows, int cols, short[] metres, string source)
         {
             if (rows <= 0 || cols != 2 * rows || metres == null || metres.Length != rows * cols)
@@ -64,6 +69,61 @@ namespace PlanetGen.Surface
             double ty = fy - y0, tx = fx - x0;
             double h00 = At(y0, x0), h01 = At(y0, x0 + 1), h10 = At(y0 + 1, x0), h11 = At(y0 + 1, x0 + 1);
             return 0.001 * ((1 - ty) * ((1 - tx) * h00 + tx * h01) + ty * ((1 - tx) * h10 + tx * h11));
+        }
+
+        /// <summary>The amplitude of version 7's sub-grid noise at a direction, km (<see cref="DetailAmplitudeKm"/>),
+        /// bilinear like <see cref="SampleKm"/>.</summary>
+        public double SampleAmplitudeKm(double3 direction)
+        {
+            var amp = DetailAmplitudeKm();
+            double3 p = math.normalize(direction);
+            double lat = math.asin(math.clamp(p.y, -1.0, 1.0)), lon = math.atan2(p.z, p.x);
+            double cell = CellRad;
+            double fy = (math.PI * 0.5 - lat) / cell - 0.5, fx = (lon + math.PI) / cell - 0.5;
+            int y0 = (int)math.floor(fy), x0 = (int)math.floor(fx);
+            double ty = fy - y0, tx = fx - x0;
+            float A(int y, int x) { y = math.clamp(y, 0, rows - 1); x = ((x % cols) + cols) % cols; return amp[y * cols + x]; }
+            return (1 - ty) * ((1 - tx) * A(y0, x0) + tx * A(y0, x0 + 1)) + ty * ((1 - tx) * A(y0 + 1, x0) + tx * A(y0 + 1, x0 + 1));
+        }
+
+        float[] _amp;
+
+        /// <summary>Version 7's sub-grid noise amplitude per raster cell, km: a floor plus a share of the raster's
+        /// local relief (standard deviation over a box of ±<see cref="ElevationV7.AmplitudeRadiusCells"/> cells), so the
+        /// noise is strong where the eroded terrain is rough and faint, never zero, on flats. Float, computed once;
+        /// the view's texture carries the same values (agreement between CPU and GPU).</summary>
+        public float[] DetailAmplitudeKm()
+        {
+            if (_amp != null) return _amp;
+            int r = ElevationV7.AmplitudeRadiusCells, n = rows * cols;
+            var s1 = new double[n]; var s2 = new double[n];
+            // along rows (wrapping in longitude)
+            System.Threading.Tasks.Parallel.For(0, rows, y =>
+            {
+                int o = y * cols;
+                double a = 0, b = 0;
+                for (int k = -r; k <= r; k++) { double h = 0.001 * metres[o + ((k % cols) + cols) % cols]; a += h; b += h * h; }
+                for (int x = 0; x < cols; x++)
+                {
+                    s1[o + x] = a; s2[o + x] = b;
+                    double hOut = 0.001 * metres[o + ((x - r) % cols + cols) % cols], hIn = 0.001 * metres[o + (x + r + 1) % cols];
+                    a += hIn - hOut; b += hIn * hIn - hOut * hOut;
+                }
+            });
+            var amp = new float[n];
+            double norm = 1.0 / ((2 * r + 1) * (2 * r + 1));
+            // along columns (clamped at the poles)
+            System.Threading.Tasks.Parallel.For(0, cols, x =>
+            {
+                for (int y = 0; y < rows; y++)
+                {
+                    double a = 0, b = 0;
+                    for (int k = -r; k <= r; k++) { int yy = math.clamp(y + k, 0, rows - 1) * cols + x; a += s1[yy]; b += s2[yy]; }
+                    double mean = a * norm, sd = math.sqrt(math.max(b * norm - mean * mean, 0.0));
+                    amp[y * cols + x] = (float)(ElevationV7.FloorKm + ElevationV7.ReliefShare * sd);
+                }
+            });
+            return _amp = amp;
         }
 
         double At(int y, int x)

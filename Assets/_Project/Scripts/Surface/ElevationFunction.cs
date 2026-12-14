@@ -60,7 +60,7 @@ namespace PlanetGen.Surface
         /// 5: erosion keeps the continents' long-wavelength shape (MarginErosion.LongWave), measures time since the last
         /// orogeny correctly (version 4 read the orogeny's date as an elapsed time), and the base adds the continents'
         /// thermal offset (ContinentalThermal; 2026-12-12).</summary>
-        public const int Version = 6;
+        public const int Version = 7;
 
         /// <summary>Most octaves the CPU function evaluates: the lattice index stays within int range for planetary
         /// frequencies, and at 1500 km × 2^-27 the finest wavelength is ~1 cm.</summary>
@@ -155,7 +155,17 @@ namespace PlanetGen.Surface
         /// NaN if the direction can't be located.</summary>
         public double ElevationKm(double3 direction, int octaves)
         {
-            if (Inputs?.measured != null) return Inputs.measured.SampleKm(direction);   // measured planet: the raster
+            if (Inputs?.measured != null)
+            {
+                // measured planet: the raster; version 7 (the eroded grid) adds the sub-grid noise
+                double hm = Inputs.measured.SampleKm(direction);
+                if (Settings.version >= 7 && Inputs.measured.Generated)
+                {
+                    double3 u = math.normalize(direction);
+                    hm += ElevationV7.SubGridKm(u, _frequency, math.clamp(octaves, 0, MaxOctaves), Inputs.measured.SampleAmplitudeKm(u));
+                }
+                return hm;
+            }
             if (!Locate(direction, out int t, out double3 w)) return double.NaN;
             if (Inputs == null) return BaseKm(t, w) + DetailKm(MaterialCoord(t, w), octaves);
             Interpolate(t, w, out var g0, out var g1, out var oc);
@@ -458,6 +468,29 @@ namespace PlanetGen.Surface
     ///          from GullyWavelengthKm halving, down to the detail's finest wavelength.
     /// Land only (× (1 − ocean province)); amplitudes scale with the descriptors' relief amplitude.
     /// </summary>
+    /// <summary>
+    /// Version 7 (FINAL_DETAIL_PASS.md §4.6.2): the eroded grid, stored as the world's height raster
+    /// (<see cref="MeasuredRelief"/>), plus sub-grid noise: additive fbm from about 23 km down (starting at detail
+    /// octave <see cref="OctaveSkip"/>, as many octaves as the caller's detail octaves), its amplitude from the raster's local relief
+    /// (<see cref="MeasuredRelief.DetailAmplitudeKm"/>). Twin: the measured branch of SurfaceNatural.shader.
+    /// </summary>
+    public static class ElevationV7
+    {
+        public const int OctaveSkip = 6;              // the sub-grid noise starts at detailWavelength / 2^6 (~23 km)
+        public const uint Salt = 411u;
+        public const float FloorKm = 0.025f;          // amplitude on flats (lake floors, salt pans, plains)
+        public const float ReliefShare = 1.2f;        // × the raster's local standard deviation
+        public const int AmplitudeRadiusCells = 3;    // ±3 cells (~±28 km at 2160 rows)
+
+        public static double SubGridKm(double3 unitDir, double detailFrequency, int octaves, double amplitudeKm)
+        {
+            int o = octaves;
+            if (o <= 0 || amplitudeKm <= 0) return 0;
+            double f = detailFrequency * (1 << OctaveSkip);
+            return amplitudeKm * SurfaceDetail.FbmAdditive(unitDir * f, o, Salt);
+        }
+    }
+
     public static class ElevationV6
     {
         // tuned against Earth with TerrainCompare (FINAL_DETAIL_PASS.md §4.5); the shader has the same values as #defines
