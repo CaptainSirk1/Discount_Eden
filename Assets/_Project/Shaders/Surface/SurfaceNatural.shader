@@ -439,7 +439,10 @@ Shader "PlanetGen/SurfaceNatural"
                     [branch] if (_ElevVersion >= 7.0 && _SubGrid > 0.5)
                     {
                         float fq = _DetailFreq * 64.0;   // 2^ElevationV7.OctaveSkip
-                        hKm += rel.y * SD_FbmAdditive(pd * fq, oct, 411u, fwd * fq);
+                        float4 st7; float3 g7; EV6_StyleAt(covT, covW, st7, g7);
+                        float n7 = SD_FbmAdditive(pd * fq, oct, 411u, fwd * fq);
+                        [branch] if (st7.x > 0.0) n7 = (1.0 - st7.x) * n7 + st7.x * 1.5 * EV6_Ridged(pd * fq, oct, fwd * fq);   // ElevationV7.RidgedScale
+                        hKm += rel.y * n7;
                     }
                     detailKm = hKm - baseKm;
                     relief = detailKm / max(_DetailRelief, 1e-3);

@@ -1082,7 +1082,7 @@ namespace PlanetGen.Surface
 
         /// <summary>The measured relief as a half-float texture, km: row 0 the southernmost (v = latitude / π + ½),
         /// u = longitude / 2π + ½, bilinear, wrapping in longitude.</summary>
-        static Texture2D ReliefTexture(MeasuredRelief r)
+        public static Texture2D ReliefTexture(MeasuredRelief r)
         {
             // R: height, km; G: version 7's sub-grid noise amplitude, km (MeasuredRelief.DetailAmplitudeKm)
             var amp = r.DetailAmplitudeKm();

@@ -162,7 +162,8 @@ namespace PlanetGen.Surface
                 if (Settings.version >= 7 && Inputs.measured.Generated)
                 {
                     double3 u = math.normalize(direction);
-                    hm += ElevationV7.SubGridKm(u, _frequency, math.clamp(octaves, 0, MaxOctaves), Inputs.measured.SampleAmplitudeKm(u));
+                    hm += ElevationV7.SubGridKm(u, _frequency, math.clamp(octaves, 0, MaxOctaves), Inputs.measured.SampleAmplitudeKm(u),
+                                                ElevationV7.StyleAt(this, Inputs, u).x);
                 }
                 return hm;
             }
@@ -482,12 +483,28 @@ namespace PlanetGen.Surface
         public const float ReliefShare = 1.2f;        // × the raster's local standard deviation
         public const int AmplitudeRadiusCells = 3;    // ±3 cells (~±28 km at 2160 rows)
 
-        public static double SubGridKm(double3 unitDir, double detailFrequency, int octaves, double amplitudeKm)
+        /// <summary>The sub-grid noise, km. ridgedShare (the style's x, <see cref="ElevationV6.Style"/>) blends rounded
+        /// fbm (shields, platforms) toward ridged noise with sharp crests (young belts, arcs).</summary>
+        public static double SubGridKm(double3 unitDir, double detailFrequency, int octaves, double amplitudeKm, float ridgedShare)
         {
             int o = octaves;
             if (o <= 0 || amplitudeKm <= 0) return 0;
             double f = detailFrequency * (1 << OctaveSkip);
-            return amplitudeKm * SurfaceDetail.FbmAdditive(unitDir * f, o, Salt);
+            double3 q = unitDir * f;
+            double n = SurfaceDetail.FbmAdditive(q, o, Salt);
+            if (ridgedShare > 0f) n = (1 - ridgedShare) * n + ridgedShare * RidgedScale * ElevationV6.Ridged(q, o);
+            return amplitudeKm * n;
+        }
+
+        /// <summary>Ridged noise's weight relative to the fbm (its amplitude is lower: crests, not bumps).</summary>
+        public const float RidgedScale = 1.5f;
+
+        /// <summary>The style at a direction: the warped base's triangle and weights, as the view reads it.</summary>
+        public static float4 StyleAt(ElevationFunction fn, ElevationInputs I, double3 unitDir)
+        {
+            if (I.style == null || !fn.Locate(unitDir, out int t, out double3 _)) return float4.zero;
+            ElevationV6.BaseKm((float3)unitDir, t, I, (float)fn.RadiusKm, out int tw, out float3 w, out float3 _, out float3 _);
+            return w.x * I.style[I.tri[tw * 3]] + w.y * I.style[I.tri[tw * 3 + 1]] + w.z * I.style[I.tri[tw * 3 + 2]];
         }
     }
 

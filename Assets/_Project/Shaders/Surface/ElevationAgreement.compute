@@ -4,7 +4,10 @@
 //   EvalV2: version 2 height above the interpolated base: feature profiles (per triangle) + grain detail, no footprint.
 //   EvalBaseV3: version 3 smooth, warped base (EV3_BaseKm), the search starting at the containing triangle.
 //   EvalV6: version 6 total height: smooth base + grain detail (ridged share removed) + ridged and gully terms.
+//   EvalV7: version 7 height: the eroded raster (the view's relief texture, bilinear) + the sub-grid noise, the
+//           style's ridged share given per point (the view's EV6_StyleAt lookup is checked by EvalV6).
 #pragma kernel Eval
+#pragma kernel EvalV7
 #pragma kernel EvalV2
 #pragma kernel EvalBaseV3
 #pragma kernel EvalV6
@@ -60,4 +63,35 @@ void EvalV6(uint3 id : SV_DispatchThreadID)
     h += (1.0 - saturate(oc.y)) * EV6_ExtraKm(p, p * _Freq, _G0[id.x].w, st, grad, _Octaves, _Relief, _RadiusKm / _Freq,
                                               _RadiusKm, 0.0, 0.0);
     _Out[id.x] = baseKm + h;
+}
+
+Texture2D<float2> _ReliefTex;
+SamplerState sampler_ReliefTex;
+StructuredBuffer<float> _Ridged;
+float _Manual;
+
+[numthreads(64, 1, 1)]
+void EvalV7(uint3 id : SV_DispatchThreadID)
+{
+    if ((int)id.x >= _Count) return;
+    float3 pd = _Points[id.x];
+    float2 uv = float2(atan2(pd.z, pd.x) / (2.0 * 3.14159265) + 0.5, asin(clamp(pd.y, -1.0, 1.0)) / 3.14159265 + 0.5);
+    float2 rel;
+    if (_Manual > 0.5)
+    {
+        uint W, H; _ReliefTex.GetDimensions(W, H);
+        float fx = uv.x * W - 0.5, fy = uv.y * H - 0.5;
+        int x0 = (int)floor(fx), y0 = (int)floor(fy);
+        float tx = fx - x0, ty = fy - y0;
+        int x1 = (x0 + 1) % (int)W; x0 = (x0 + (int)W) % (int)W;
+        int ya = clamp(y0, 0, (int)H - 1), yb = clamp(y0 + 1, 0, (int)H - 1);
+        rel = lerp(lerp(_ReliefTex.Load(int3(x0, ya, 0)), _ReliefTex.Load(int3(x1, ya, 0)), tx),
+                   lerp(_ReliefTex.Load(int3(x0, yb, 0)), _ReliefTex.Load(int3(x1, yb, 0)), tx), ty);
+    }
+    else rel = _ReliefTex.SampleLevel(sampler_ReliefTex, uv, 0);
+    float fq = _Freq * 64.0;
+    float r = _Ridged[id.x];
+    float n7 = SD_FbmAdditive(pd * fq, _Octaves, 411u, 0.0);
+    if (r > 0.0) n7 = (1.0 - r) * n7 + r * 1.5 * EV6_Ridged(pd * fq, _Octaves, 0.0);
+    _Out[id.x] = rel.x + rel.y * n7;
 }

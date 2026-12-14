@@ -181,9 +181,10 @@ namespace PlanetGen.Surface.Detail
             if (terrainVersion >= 6 && mr == null) SmoothContinents(inp, adj, BaseSmoothPasses);
             BuildSmoothBase(s, adj, inp);
             BuildValleys(s, d, adj, inp, terrainVersion >= 6 && mr == null);
-            // version 6: the terrain style's relief character (measured planets: none)
+            // version 6: the terrain style's relief character (measured planets: none; version 7's eroded grid keeps it
+            // for the sub-grid noise)
             inp.style = new float4[n];
-            if (mr == null && d.terrainStyle != null)
+            if ((mr == null || mr.Generated) && d.terrainStyle != null)
                 for (int i = 0; i < n; i++) inp.style[i] = ElevationV6.Style((TerrainStyle)d.terrainStyle[i]);
             return inp;
         }

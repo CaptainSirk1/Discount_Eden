@@ -106,7 +106,11 @@ namespace PlanetGen.Surface.EditorTools
                                   $"(bound {reliefM * math.pow(2.0, -viewOctaves):G3} m). Finer octaves only add detail.");
                 }
 
-                if (fn != null && fn.Inputs != null) sb.Append(RunV2(cs, fn, env, count, viewOctaves, freq, terrain));
+                if (fn != null && fn.Inputs?.measured != null && fn.Inputs.measured.Generated && terrain.version >= 7)
+                    sb.Append(RunV7(cs, fn, env, count, viewOctaves, freq, terrain));
+                else if (fn != null && fn.Inputs?.measured != null)
+                    sb.AppendLine("Measured planet (Earth): the elevation is the raster itself; nothing to compare.");
+                else if (fn != null && fn.Inputs != null) sb.Append(RunV2(cs, fn, env, count, viewOctaves, freq, terrain));
                 // land/water agreement at the view's octaves, on the final planet (version 1)
                 else if (fn != null && env != null && !float.IsNaN(env.SeaLevelKm))
                 {
@@ -138,6 +142,62 @@ namespace PlanetGen.Surface.EditorTools
                 else sb.AppendLine("No final planet shown: land/water agreement and timing skipped (Proceed or Load a planet first).");
             }
             finally { pts.Release(); outB.Release(); }
+            return sb.ToString();
+        }
+
+        /// <summary>Version 7: the eroded raster through the view's relief texture plus the sub-grid noise, GPU vs the
+        /// CPU ElevationKm; land/water against the sea level.</summary>
+        static string RunV7(ComputeShader cs, ElevationFunction fn, PlanetEnvironment env, int count, int viewOctaves,
+                            float freq, TerrainSettings terrain)
+        {
+            var sb = new StringBuilder($"Version 7 (eroded raster + sub-grid noise), {count} points on the final planet:\n");
+            var I = fn.Inputs;
+            var rng = new System.Random(777);
+            var dir = new float3[count]; var ridged = new float[count];
+            for (int i = 0; i < count; i++)
+            {
+                dir[i] = (float3)math.normalize(new double3(Gauss(rng), Gauss(rng), Gauss(rng)));
+                ridged[i] = ElevationV7.StyleAt(fn, I, (double3)dir[i]).x;
+            }
+            int k = cs.FindKernel("EvalV7");
+            var tex = PlanetEnvironment.ReliefTexture(I.measured);
+            var pts = new ComputeBuffer(count, 12); var rb = new ComputeBuffer(count, 4); var outB = new ComputeBuffer(count, 4);
+            var gpu = new float[count];
+            try
+            {
+                pts.SetData(dir); rb.SetData(ridged);
+                cs.SetBuffer(k, "_Points", pts); cs.SetBuffer(k, "_Ridged", rb); cs.SetBuffer(k, "_Out", outB);
+                cs.SetTexture(k, "_ReliefTex", tex);
+                cs.SetFloat("_Freq", freq); cs.SetInt("_Count", count);
+                float sea = env.FinalDetail != null && env.FinalDetail.header.hasHydrology ? env.FinalDetail.header.hydroSeaLevelKm : env.SeaLevelKm;
+                sb.AppendLine("octaves | GPU vs CPU: max / rms (m) | land/water vs sea level");
+                foreach (var (oct, manual) in new[] { (viewOctaves, 0), (viewOctaves, 1), (10, 0), (12, 0) })
+                {
+                    cs.SetInt("_Octaves", oct); cs.SetFloat("_Manual", manual);
+                    if (manual == 1) sb.Append("(own bilinear, not the texture unit's:)\n");
+                    cs.Dispatch(k, (count + 63) / 64, 1, 1);
+                    outB.GetData(gpu);
+                    double max = 0, sum = 0; int flips = 0, worst = 0;
+                    for (int i = 0; i < count; i++)
+                    {
+                        double cpu = fn.ElevationKm((double3)dir[i], oct);
+                        double d = math.abs(gpu[i] - cpu) * 1000.0;
+                        if (d > max) { max = d; worst = i; }
+                        sum += d * d;
+                        if ((cpu < sea) != (gpu[i] < sea)) flips++;
+                    }
+                    sb.AppendLine($"{oct,7} | {max:G3} / {math.sqrt(sum / count):G3} | {flips} differ");
+                    if (oct == viewOctaves && manual == 0)
+                    {
+                        double3 w = (double3)dir[worst];
+                        double lat = math.degrees(math.asin(w.y)), lon = math.degrees(math.atan2(w.z, w.x));
+                        sb.AppendLine($"        worst at {lat:F2}°, {lon:F2}°: CPU {fn.ElevationKm(w, oct):F4} km, GPU {gpu[worst]:F4} km, " +
+                                      $"raster {I.measured.SampleKm(w):F4} km, amplitude {I.measured.SampleAmplitudeKm(w):F4} km, ridged {ridged[worst]:F2}");
+                    }
+                }
+                sb.AppendLine("(the view's texture stores heights as half floats: ~0.5 m steps at 1 km, ~4 m at 6 km)");
+            }
+            finally { pts.Release(); rb.Release(); outB.Release(); Object.DestroyImmediate(tex); }
             return sb.ToString();
         }
 

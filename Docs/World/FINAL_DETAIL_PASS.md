@@ -1006,8 +1006,16 @@ margin erosion's role in shaping land relief (its sediment and shelf accounting 
   (`MeasuredRelief.DetailAmplitudeKm`) and carried to the view in the relief texture's second channel. Flats, lake
   floors and salt pans get faint texture and ragged shores; rough terrain gets more. Only rasters tagged as the eroded
   grid (`MeasuredRelief.Generated`) get it: Earth's measured relief stays untouched. Version 7 worlds pick it up on
-  load (nothing stored). Not yet: per-style character (ridged crests in young belts, rounded hills on shields), and
-  the agreement test for version 7.
+  load (nothing stored).
+  - **Per-style character:** the noise blends toward ridged noise (`ElevationV6.Ridged`, weight
+    `ElevationV7.RidgedScale` 1.5) by the terrain style's ridged share, interpolated on the warped base's triangle as
+    in version 6 (`ElevationV7.StyleAt`; the view's `EV6_StyleAt`). Young belts and arcs get sharp crests; shields,
+    platforms and plains keep the soft fbm. Version 7 keeps the style for eroded rasters (Earth has none).
+  - **Agreement test** (`ElevationAgreementTest`, kernel `EvalV7`), showcase planet, 100,000 points: GPU vs CPU
+    1.7 m rms, 41 m max, 5–6 land/water differences. The noise agrees exactly; the residual is in reading the raster:
+    it remains with no noise and with a hand-written bilinear in place of the texture unit's, so it comes from the
+    GPU's fast `asin`/`atan2` placing a point a few percent of a 9.8 km cell off. It shows on steep slopes (the worst,
+    a −4 km sea-floor scarp) and shifts the view's terrain by a fraction of a cell: accepted, not a defect.
 - **Speed** (one serial Burst job for the priority flood and one for the routing; receivers, diffusion and restoring in
   parallel jobs; the flood seeded from coastal sea cells only): erosion 26–107 s per world at N 1024, against 280–630 s
   for the prototype; grid build 12.5 s (managed, parallel); whole detail pass 101–189 s on the seven test worlds. Two
