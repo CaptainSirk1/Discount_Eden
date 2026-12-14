@@ -1,0 +1,9 @@
+running
+grid 1024² × 6 = 6291456 cells, ~9.8 km; built in 12.8 s; eroded in 544.8 s; Planet 31415 at 2704 Myr (erosion preview): saved, detail pass 22.6 s
+grid 1024² × 6 = 6291456 cells, ~9.8 km; built in 13.2 s; eroded in 601.7 s; Survey Dry cold seed 4242 at 2000 Myr (erosion preview): saved, detail pass 22.9 s
+grid 1024² × 6 = 6291456 cells, ~9.8 km; built in 12.8 s; eroded in 597.0 s; Survey Dry cold seed 9021 at 2000 Myr (erosion preview): saved, detail pass 23.8 s
+grid 1024² × 6 = 6291456 cells, ~9.8 km; built in 12.6 s; eroded in 490.6 s; Survey Earth-like seed 1618 at 2000 Myr (erosion preview): saved, detail pass 10.8 s
+grid 1024² × 6 = 6291456 cells, ~9.8 km; built in 2.3 s; eroded in 373.6 s; Survey Earth-like seed 2718 at 2000 Myr (erosion preview): saved, detail pass 12.2 s
+grid 1024² × 6 = 6291456 cells, ~9.8 km; built in 2.3 s; eroded in 304.3 s; Survey Wet hot fast spin seed 1337 at 2000 Myr (erosion preview): saved, detail pass 10.5 s
+grid 1024² × 6 = 6291456 cells, ~9.8 km; built in 2.4 s; eroded in 276.6 s; Survey Wet hot fast spin seed 7777 at 2000 Myr (erosion preview): saved, detail pass 11.0 s
+done

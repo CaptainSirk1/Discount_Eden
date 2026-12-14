@@ -1,0 +1,13 @@
+grid 512² × 6 = 1572864 cells, ~19.5 km; built in 3.3 s
+iteration 1/100: 0.7 s
+iteration 11/100: 7.3 s
+iteration 21/100: 14.0 s
+iteration 31/100: 20.6 s
+iteration 41/100: 27.3 s
+iteration 51/100: 33.9 s
+iteration 61/100: 40.5 s
+iteration 71/100: 48.2 s
+iteration 81/100: 55.4 s
+iteration 91/100: 62.2 s
+iteration 100/100: 68.2 s
+eroded in 68.2 s

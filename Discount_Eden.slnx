@@ -1,8 +1,8 @@
 ﻿<Solution>
   <Project Path="DiscountEden.Tectonics.Editor.csproj" />
-  <Project Path="DiscountEden.Surface.csproj" />
-  <Project Path="DiscountEden.Tectonics.csproj" />
-  <Project Path="DiscountEden.Surface.Editor.csproj" />
   <Project Path="DiscountEden.World.Editor.csproj" />
+  <Project Path="DiscountEden.Surface.csproj" />
+  <Project Path="DiscountEden.Surface.Editor.csproj" />
+  <Project Path="DiscountEden.Tectonics.csproj" />
   <Project Path="DiscountEden.World.csproj" />
 </Solution>

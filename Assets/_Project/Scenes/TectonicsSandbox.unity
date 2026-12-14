@@ -210,7 +210,7 @@ Transform:
   m_PrefabAsset: {fileID: 0}
   m_GameObject: {fileID: 463929815}
   serializedVersion: 2
-  m_LocalRotation: {x: -0.27190673, y: 0.7116716, z: 0.0966878, w: 0.6405012}
+  m_LocalRotation: {x: 0.053682964, y: 0.945846, z: -0.24120136, w: 0.21051216}
   m_LocalPosition: {x: -13.44, y: 3.75, z: -7.2}
   m_LocalScale: {x: 1, y: 1, z: 1}
   m_ConstrainProportionsScale: 0
@@ -368,8 +368,8 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 8577b0b5db8f14d47b75e2bd2961c2fd, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::PlanetGen.Tectonics.MeshSim.PlanetTectonicsMesh
-  seed: 52341
-  targetVertexCount: 20000
+  seed: 31415
+  targetVertexCount: 23000
   capacityMultiplier: 2
   meshJitter: 0.15
   convectionPointCount: 14
@@ -391,14 +391,14 @@ MonoBehaviour:
   totalTimeMyr: 4000
   stepMyr: 0
   maxStepFraction: 0.2
-  animMyrPerSecond: 100
+  animMyrPerSecond: 1000
   runAhead: 1
   maxStepsPerFrame: 8
   liveTuning: 1
   animateOnPlay: 0
   recordTimeline: 1
   replaySpeed: 4
-  displaySpinTurnsPerSecond: 0.035
+  displaySpinTurnsPerSecond: 0.07
   replayBudgetMB: 768
   checkpointIntervalMyr: 50
   checkpointBudgetMB: 512
@@ -535,10 +535,18 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 630adca380ef85247b1f0e3fd830bb80, type: 3}
   m_Name: 
   m_EditorClassIdentifier: DiscountEden.Surface::PlanetGen.Surface.PlanetEnvironment
-  surfaceGravity: 9.81
-  dayLengthHours: 24
-  axialTiltDeg: 23.44
+  surfaceGravity: 1
   atmosphereLossPercentPerGyr: 2
+  yearLengthDays: 365.25
+  eccentricity: 0.0167
+  periapsisSolarLongitudeDeg: 283
+  spinMode: 0
+  dayLengthHours: 23.934
+  axialTiltDeg: 23.44
+  retrogradeSpin: 0
+  poleLatitudeDeg: 90
+  poleLongitudeDeg: 0
+  facingLongitudeDeg: 0
   waterInventoryEarthOceans: 1
   atmospherePreset: 0
   surfacePressureBar: 1
@@ -546,15 +554,15 @@ MonoBehaviour:
     nitrogen: 96.39
     carbonDioxide: 3
     waterVapour: 0.5
-    oxygen: 0
+    oxygen: 6
     methane: 0.1
     sulfurDioxide: 0.01
   _appliedPreset: 0
   starFlux: 1
   planetAlbedo: 0.3
   initialSurfaceTemperatureC: 1500
-  overrideEquilibrium: 0
-  equilibriumSurfaceTemperatureC: 15
+  overrideEquilibrium: 1
+  equilibriumSurfaceTemperatureC: 14
   surfaceCoolingTimescaleMyr: 100
   basinCoolingFactor: 1.8
   carbonCycle: 1
@@ -569,6 +577,8 @@ MonoBehaviour:
     micas: 6
     ironTitaniumOxides: 35
     sulfides: 0.5
+  detailReliefKm: 0.6
+  detailWavelengthKm: 1500
   showNaturalView: 1
   sun: {fileID: 0}
   naturalMaterial: {fileID: 0}
@@ -579,7 +589,13 @@ MonoBehaviour:
   rockContrast: 0.8
   constraintIterations: 3
   showWater: 1
+  waterOpacity: 1
+  showIce: 1
   reliefExaggeration: 25
+  detailExaggeration: 6
+  reliefAtNoon: 0.3
+  surfaceCover: 1
+  shelfWaterTint: 1
   waterGlint: 1
   showAtmosphere: 1
   atmosphereStrength: 0.7
@@ -587,8 +603,6 @@ MonoBehaviour:
   steamSea: 1
   oceanMist: 1
   mistPatchKm: 900
-  detailReliefKm: 0.6
-  detailWavelengthKm: 1500
   detailOctaves: 7
   detailAlbedo: 0.15
   magmaCrackCellKm: 300

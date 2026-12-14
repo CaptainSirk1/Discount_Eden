@@ -1,0 +1,9 @@
+running
+Planet 31415 at 2704 Myr (terrain v7): detail pass 153.1 s
+Survey Dry cold seed 4242 at 2000 Myr (terrain v7): detail pass 189.1 s
+Survey Dry cold seed 9021 at 2000 Myr (terrain v7): detail pass 183.0 s
+Survey Earth-like seed 1618 at 2000 Myr (terrain v7): detail pass 187.2 s
+Survey Earth-like seed 2718 at 2000 Myr (terrain v7): detail pass 174.0 s
+Survey Wet hot fast spin seed 1337 at 2000 Myr (terrain v7): detail pass 108.7 s
+Survey Wet hot fast spin seed 7777 at 2000 Myr (terrain v7): detail pass 101.3 s
+done
