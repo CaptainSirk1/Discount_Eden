@@ -150,6 +150,7 @@ All are on `PlanetTectonicsMesh` and its custom inspector (`PlanetTectonicsMeshE
 
 ### Index
 
+- `Docs/Gameplay/GAMEPLAY_VISION.md`: **draft** gameplay direction (invention over logistics, energy as the binding constraint, landing survey, cryosleep, simulation architecture, mining) and what it implies for current data contracts. Not an implementation plan.
 - `Docs/Archive/Tectonics/TECTONICS_REVISION_2.md`: **archived** historical design and verification record for the current mesh tectonics simulation: material accounting, mechanics, test results, unresolved problems, and a tuning guide. Some folders it references (`HeadlessHarness/`, `results/`) were removed and exist only in git history.
 - `Docs/Tectonics/TECTONICS.md`: **active** tectonics design notes: Phase 1 plan, evaluation harness and metric definitions, determinism, baselines, open questions.
 - `Docs/Tectonics/GEOLOGICAL_OUTPUT.md`: geological output contract (fields, units, versioning, saved worlds). **v1 approved** 2026-12-11 and implemented (snapshot, save and load, sampler; Experimental).
