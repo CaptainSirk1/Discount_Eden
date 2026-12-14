@@ -43,12 +43,16 @@ namespace PlanetGen.World.EditorTools
             {
                 var old = GUI.backgroundColor;
                 GUI.backgroundColor = new Color(0.55f, 0.9f, 0.6f);
-                bool go;
-                using (new EditorGUI.DisabledScope(planet.IsRewinding))
+                bool go, young = planet.CurrentTimeMyr < PlanetFinalizer.MinimumAgeMyr;
+                using (new EditorGUI.DisabledScope(planet.IsRewinding || young))
                     go = GUILayout.Button(new GUIContent("Proceed with this Planet",
-                        "Ends tectonics and saves the planet as it is now (the live state, not a replay frame). " +
-                        "One-way: the simulation and timeline are freed and can't be resumed."), GUILayout.Height(32));
+                        young ? $"Available from {PlanetFinalizer.MinimumAgeMyr:0} Myr: a younger planet is still too primordial to finalise."
+                              : "Ends tectonics and saves the planet as it is now (the live state, not a replay frame). " +
+                                "One-way: the simulation and timeline are freed and can't be resumed."), GUILayout.Height(32));
                 GUI.backgroundColor = old;
+                if (young)
+                    EditorGUILayout.LabelField($"Proceed is available from {PlanetFinalizer.MinimumAgeMyr:0} Myr " +
+                                               $"(now {planet.CurrentTimeMyr:0} Myr).", EditorStyles.wordWrappedMiniLabel);
                 if (go) Proceed(planet);
             }
             if (GUILayout.Button("Load saved planet…")) LoadDialog(planet);

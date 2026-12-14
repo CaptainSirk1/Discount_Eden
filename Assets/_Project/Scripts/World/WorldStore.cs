@@ -130,9 +130,18 @@ namespace PlanetGen.World
         /// Builds the geological snapshot of the live state, runs the final detailing pass, saves the world, then frees
         /// the simulation and shows the planet as read back from disk (which checks that the save loads).
         /// </summary>
+        /// <summary>The youngest planet that can be finalised, Myr. Earlier the surface is still primordial (magma ocean,
+        /// first crust, steam), which the detail pass and the planned LOD system are not designed for (initial release).</summary>
+        public const float MinimumAgeMyr = 500f;
+
         public static bool Proceed(PlanetTectonicsMesh planet, string name, out string folder, out string error)
         {
             folder = null; error = null;
+            if (planet.CurrentTimeMyr < MinimumAgeMyr)
+            {
+                error = $"The planet is {planet.CurrentTimeMyr:0} Myr old; it can be finalised from {MinimumAgeMyr:0} Myr.";
+                return false;
+            }
             if (!planet.TryBuildGeologicalSnapshot(out var snap, out error)) return false;
             var env = planet.GetComponent<PlanetEnvironment>();
             try

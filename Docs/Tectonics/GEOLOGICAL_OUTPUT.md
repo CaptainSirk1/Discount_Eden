@@ -200,6 +200,9 @@ proves fiddly.
 - The player finalises the planet with a "Proceed with this Planet" button, which asks for confirmation. It then
   runs a final detailing pass and saves the finalised world state that later systems need (see
   `TECTONICS.md`, step 4).
+- **Confirmed (user, 2026-12-13):** a planet can be finalised only from 500 Myr (`PlanetFinalizer.MinimumAgeMyr`; the
+  button is disabled before that). Younger surfaces are still primordial, which the detailing pass and the planned
+  LOD system are not built for, at least in the initial release.
 
 Still **Open**: what the detailing pass produces and saves.
 
